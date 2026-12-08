@@ -45,6 +45,16 @@ public:
     // field for the duration of the call and puts it straight back.
     void textSized(float x, float y, ImU32 col, const char* text, float size);
 
+    // Same, thickened by drawing the glyphs a second and third time a fraction
+    // of a pixel over. ImGui has no bold flag, and the game's own font has no
+    // bold face loaded, so overstriking is the only way to match the weight of
+    // the game's HUD text.
+    void textSizedBold(float x, float y, ImU32 col, const char* text, float size);
+
+    // Width of `text` at the game's own font size, in pixels. Multiply by
+    // (size / baseTextSize()) to get the width at another size.
+    float textWidth(const char* text) const;
+
     // The size AddText would use on its own, refreshed every frame.
     float baseTextSize() const { return baseTextSize_; }
 
@@ -71,6 +81,7 @@ private:
     FnAddPolyline addPolyline_ = nullptr;
     FnAddConvexPolyFilled addConvexPolyFilled_ = nullptr;
     FnAddText addText_ = nullptr;
+    FnCalcTextSize calcTextSize_ = nullptr;
     FnPathArcTo pathArcTo_ = nullptr;
 };
 

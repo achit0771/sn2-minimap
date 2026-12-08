@@ -133,6 +133,9 @@ WANTED = [
      "?AddConvexPolyFilled@ImDrawList@@QEAAXPEBUImVec2@@HI@Z", "filled sector (fog of war wedge)"),
     ("RVA_ImDrawList_AddText",
      "?AddText@ImDrawList@@QEAAXAEBUImVec2@@IPEBD1@Z", None),
+    ("RVA_ImGui_CalcTextSize",
+     "?CalcTextSize@ImGui@@YA?AUImVec2@@PEBD0_NM@Z",
+     "text metrics, used to centre the readout under the disc"),
     ("RVA_ImDrawList_PathArcTo",
      "?PathArcTo@ImDrawList@@QEAAXAEBUImVec2@@MMMH@Z", None),
 

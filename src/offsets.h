@@ -33,6 +33,8 @@ constexpr uintptr_t RVA_ImDrawList_AddPolyline = 0x05FDA2F0;
 // filled sector (fog of war wedge)
 constexpr uintptr_t RVA_ImDrawList_AddConvexPolyFilled = 0x05FD8560;
 constexpr uintptr_t RVA_ImDrawList_AddText = 0x05FDB7B0;
+// text metrics, used to centre the readout under the disc
+constexpr uintptr_t RVA_ImGui_CalcTextSize = 0x05FED240;
 constexpr uintptr_t RVA_ImDrawList_PathArcTo = 0x06088B80;
 
 // --- game ----------------------------------------------------------

@@ -13,8 +13,9 @@ constexpr double kPi = 3.14159265358979323846;
 
 const Config kConfig;
 
-// The disc is drawn bottom-left, which keeps it clear of the game's own HUD
-// clusters (hotbar bottom-centre, status bottom-right, objective top-right).
+// The disc is drawn top-left. The game's own HUD clusters live along the bottom
+// (hotbar bottom-centre, status bottom-right) and top-right (objectives), so the
+// top-left corner is the one region that stays clear of all of them.
 struct Layout {
     float cx;
     float cy;
@@ -22,8 +23,9 @@ struct Layout {
 };
 
 Layout layoutFor(const Painter& painter, const Config& cfg) {
+    (void)painter;  // anchored to the corner, so the screen size no longer matters
     const float r = cfg.size * 0.5f;
-    return Layout{r + cfg.margin, painter.height() - r - cfg.margin, r};
+    return Layout{r + cfg.margin, r + cfg.margin, r};
 }
 
 // World-space offset -> disc-space offset, rotated so the player always faces
@@ -106,23 +108,32 @@ void drawNorthMarker(Painter& p, const Layout& l, const PlayerState& player, con
     const float x = l.cx + ox;
     const float y = l.cy + oy;
     p.circleFilled(x, y, 3.5f, cfg.colNorth);
-    p.text(x - 3.5f, y - 16.0f, cfg.colNorth, "N");
+    // The letter scales with the disc rather than the font, so it stays legible
+    // on a small disc and does not swamp a large one.
+    const float letter = l.radius * 0.11f;
+    p.textSizedBold(x - letter * 0.30f, y - letter * 1.5f, cfg.colNorth, "N", letter);
 }
 
 void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const Config& cfg) {
-    // The readout sits above the disc rather than below it: the disc is anchored
-    // to the bottom edge, so anything drawn underneath lands off-screen on tall
-    // aspect ratios.
-    const float size = p.baseTextSize() + cfg.readoutSizeDelta;
+    // The readout sits under the disc, centred on it. The disc is anchored to the
+    // top-left corner now, so there is nothing below it to collide with.
+    const float base = p.baseTextSize();
+    float size = base > 0.0f ? base * cfg.readoutScale : 26.0f;
+    if (size < cfg.readoutMinSize) {
+        size = cfg.readoutMinSize;
+    }
+    if (size > cfg.readoutMaxSize) {
+        size = cfg.readoutMaxSize;
+    }
     const float lineHeight = size + 4.0f;
-    const float x = l.cx - l.radius;
-    float y = l.cy - l.radius - 6.0f - lineHeight;
+    const float scale = base > 0.0f ? size / base : 1.0f;
 
     char buffer[128];
+
     if (cfg.showDepth) {
         std::snprintf(buffer, sizeof(buffer), "DEPTH %.0f m", player.depth);
-        p.textSized(x, y, cfg.colText, buffer, size);
-        y -= lineHeight;
+        const float w = p.textWidth(buffer) * scale;
+        p.textSizedBold(l.cx - w * 0.5f, l.cy + l.radius + cfg.readoutGap, cfg.colText, buffer, size);
     }
     if (cfg.showCoordinates) {
         // Print all three engine axes rather than guessing which pair the game
@@ -130,7 +141,10 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
         // in-game readout without translating axis names in your head.
         std::snprintf(buffer, sizeof(buffer), "X %.0f  Y %.0f  Z %.0f", player.location.X / 100.0,
                       player.location.Y / 100.0, player.location.Z / 100.0);
-        p.textSized(x, y, cfg.colText, buffer, size);
+        const float y = l.cy + l.radius + cfg.readoutGap +
+                        (cfg.showDepth ? lineHeight : 0.0f);
+        const float w = p.textWidth(buffer) * scale;
+        p.textSizedBold(l.cx - w * 0.5f, y, cfg.colText, buffer, size);
     }
 }
 
@@ -149,7 +163,9 @@ void minimapDraw(Painter& painter, const PlayerState& player) {
     if (!player.valid) {
         // Keep the frame visible but obviously inert, so a missing world is
         // diagnosable at a glance instead of looking like a broken mod.
-        painter.text(l.cx - 24.0f, l.cy - 4.0f, kConfig.colText, "no world");
+        const float size = painter.baseTextSize() * 1.2f;
+        const float w = painter.textWidth("no world") * (size / painter.baseTextSize());
+        painter.textSized(l.cx - w * 0.5f, l.cy - size * 0.5f, kConfig.colText, "no world", size);
         return;
     }
 

@@ -31,10 +31,17 @@ struct Config {
     bool northIsNegativeY = false;
 
     // --- text -----------------------------------------------------------
-    // Pixels added to the game's own font size for the coordinate readout.
-    // Expressed as a delta rather than an absolute size so it stays legible if
-    // the player changes the game's UI scale.
-    float readoutSizeDelta = 3.0f;
+    // Size of the coordinate readout as a multiple of the game's own font.
+    // Relative rather than absolute pixels so it stays proportionate if the
+    // player changes the UI scale. The result is clamped between the two
+    // bounds below: at 4K the game's font is already large and a bare multiple
+    // overshoots, at 1080p a bare multiple undershoots.
+    float readoutScale = 2.0f;
+    float readoutMinSize = 22.0f;  // pixels
+    float readoutMaxSize = 46.0f;  // pixels
+
+    // Gap between the bottom rim of the disc and the first line of the readout.
+    float readoutGap = 6.0f;
 
     // --- colours (0xAABBGGRR, as ImGui expects) --------------------------
     uint32_t colBackground = 0xD0100A08;

@@ -45,13 +45,14 @@ bool Painter::init(uintptr_t moduleBase) {
     addConvexPolyFilled_ = resolve<FnAddConvexPolyFilled>(
         moduleBase, rva::RVA_ImDrawList_AddConvexPolyFilled, "AddConvexPolyFilled");
     addText_ = resolve<FnAddText>(moduleBase, rva::RVA_ImDrawList_AddText, "AddText");
+    calcTextSize_ = resolve<FnCalcTextSize>(moduleBase, rva::RVA_ImGui_CalcTextSize, "CalcTextSize");
     pathArcTo_ = resolve<FnPathArcTo>(moduleBase, rva::RVA_ImDrawList_PathArcTo, "PathArcTo");
 
     const bool ok = getForegroundDrawList_ != nullptr && getIO_ != nullptr && addLine_ != nullptr &&
                     addCircle_ != nullptr && addCircleFilled_ != nullptr && addRect_ != nullptr &&
                     addRectFilled_ != nullptr && addTriangleFilled_ != nullptr &&
                     addPolyline_ != nullptr && addConvexPolyFilled_ != nullptr &&
-                    addText_ != nullptr && pathArcTo_ != nullptr;
+                    addText_ != nullptr && calcTextSize_ != nullptr && pathArcTo_ != nullptr;
     SN2MM_INFO("painter init %s", ok ? "ok" : "FAILED");
     return ok;
 }
@@ -83,6 +84,14 @@ void Painter::beginFrame() {
             const float size = *reinterpret_cast<float*>(
                 reinterpret_cast<char*>(shared) + kSharedDataFontSizeOffset);
             if (size > 1.0f && size < 512.0f) {
+                // Log once: every text size in the UI is a multiple of this, so
+                // knowing it turns "make the text bigger" into arithmetic.
+                static float logged = 0.0f;
+                if (size != logged) {
+                    SN2MM_INFO("base font size is %.1f px (display %.0fx%.0f)", size, width_,
+                               height_);
+                    logged = size;
+                }
                 baseTextSize_ = size;
             }
         }
@@ -182,6 +191,49 @@ void Painter::textSized(float x, float y, ImU32 col, const char* text, float siz
     *fontSizeField = size;
     addText_(drawList_, ImVec2{x, y}, col, text, nullptr);
     *fontSizeField = previous;
+}
+
+void Painter::textSizedBold(float x, float y, ImU32 col, const char* text, float size) {
+    if (drawList_ == nullptr || addText_ == nullptr || text == nullptr) {
+        return;
+    }
+    if (size <= 0.0f) {
+        addText_(drawList_, ImVec2{x, y}, col, text, nullptr);
+        return;
+    }
+
+    auto* shared = *reinterpret_cast<float**>(static_cast<char*>(drawList_) + kDrawListSharedDataOffset);
+    if (shared == nullptr) {
+        addText_(drawList_, ImVec2{x, y}, col, text, nullptr);
+        return;
+    }
+    float* fontSizeField =
+        reinterpret_cast<float*>(reinterpret_cast<char*>(shared) + kSharedDataFontSizeOffset);
+    const float previous = *fontSizeField;
+    *fontSizeField = size;
+
+    // Overstrike instead of a real bold face: the game loads a single weight, so
+    // there is no bold ImFont to PushFont. Three passes a fraction of a pixel
+    // apart thicken the stems without visibly smearing the glyph shapes. The
+    // offset scales with the size so the weight stays consistent.
+    const float d = size * 0.055f;
+    addText_(drawList_, ImVec2{x, y}, col, text, nullptr);
+    addText_(drawList_, ImVec2{x + d, y}, col, text, nullptr);
+    addText_(drawList_, ImVec2{x + d * 0.5f, y + d * 0.5f}, col, text, nullptr);
+
+    *fontSizeField = previous;
+}
+
+float Painter::textWidth(const char* text) const {
+    if (calcTextSize_ == nullptr || text == nullptr) {
+        return 0.0f;
+    }
+    // ImGui::CalcTextSize measures at GImGui->FontSize, which NewFrame keeps in
+    // step with the draw list's shared font size, so the result is in the
+    // game's base font size and the caller scales from there.
+    ImVec2 measured{0.0f, 0.0f};
+    calcTextSize_(&measured, text, nullptr, false, -1.0f);
+    return measured.x;
 }
 
 void Painter::arc(float cx, float cy, float radius, float a0, float a1, ImU32 col,

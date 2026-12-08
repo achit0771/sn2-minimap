@@ -61,6 +61,17 @@ using FnAddPolyline = void (*)(void* self, const ImVec2* points, int num_points,
 using FnAddConvexPolyFilled = void (*)(void* self, const ImVec2* points, int num_points, ImU32 col);
 using FnAddText = void (*)(void* self, const ImVec2& pos, ImU32 col, const char* begin,
                            const char* end);
+
+// ImVec2 ImGui::CalcTextSize(const char*, const char*, bool, float).
+//
+// A free function returning an 8-byte aggregate, so MSVC hands it a hidden
+// result pointer in RCX and shifts the arguments along: text lands in RDX,
+// text_end in R8, the bool in R9b, and wrap_width - being the fifth argument -
+// goes to the stack. Verified against the shipped binary at 0x05FED240, where
+// the empty-text path is literally `movss %xmm2,0x4(%rbx) ; movl $0x0,(%rbx)`
+// with %rbx loaded from %rcx, and wrap_width is read back as `movss 0x70(%rsp)`.
+using FnCalcTextSize = void (*)(ImVec2* out, const char* text, const char* text_end, bool hide_hash,
+                                float wrap_width);
 using FnPathArcTo = void (*)(void* self, const ImVec2& center, float radius, float a_min,
                              float a_max, int segments);
 
