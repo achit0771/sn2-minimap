@@ -33,3 +33,7 @@ __pycache__/
 *.swp
 Thumbs.db
 desktop.ini
+
+# --- measurement crops ---
+# Enlarged regions saved by tools/measure_north.py for eyeballing.
+tools/crop_*.png

@@ -114,6 +114,22 @@ void drawNorthMarker(Painter& p, const Layout& l, const PlayerState& player, con
     p.textSizedBold(x - letter * 0.30f, y - letter * 1.5f, cfg.colNorth, "N", letter);
 }
 
+// Centre a line on the disc, but never let it run off the screen. The disc sits
+// close enough to the left edge that the coordinate line - which is wider than
+// twice the distance to that edge - would otherwise start at a negative x and
+// lose its leading axis label.
+float centredX(const Painter& p, const Layout& l, const Config& cfg, float width) {
+    float x = l.cx - width * 0.5f;
+    if (x < cfg.margin) {
+        x = cfg.margin;
+    }
+    const float rightLimit = p.width() - cfg.margin - width;
+    if (x > rightLimit) {
+        x = rightLimit;
+    }
+    return x;
+}
+
 void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const Config& cfg) {
     // The readout sits under the disc, centred on it. The disc is anchored to the
     // top-left corner now, so there is nothing below it to collide with.
@@ -133,7 +149,8 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
     if (cfg.showDepth) {
         std::snprintf(buffer, sizeof(buffer), "DEPTH %.0f m", player.depth);
         const float w = p.textWidth(buffer) * scale;
-        p.textSizedBold(l.cx - w * 0.5f, l.cy + l.radius + cfg.readoutGap, cfg.colText, buffer, size);
+        p.textSizedBold(centredX(p, l, cfg, w), l.cy + l.radius + cfg.readoutGap, cfg.colText,
+                        buffer, size);
     }
     if (cfg.showCoordinates) {
         // Print all three engine axes rather than guessing which pair the game
@@ -144,7 +161,7 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
         const float y = l.cy + l.radius + cfg.readoutGap +
                         (cfg.showDepth ? lineHeight : 0.0f);
         const float w = p.textWidth(buffer) * scale;
-        p.textSizedBold(l.cx - w * 0.5f, y, cfg.colText, buffer, size);
+        p.textSizedBold(centredX(p, l, cfg, w), y, cfg.colText, buffer, size);
     }
 }
 

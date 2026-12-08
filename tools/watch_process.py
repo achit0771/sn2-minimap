@@ -49,16 +49,24 @@ def main():
     # Without this the very first sample of a game that was never running would
     # be reported as a crash between two samples.
     was_alive = None
+    # The window is measured from the moment the game appears, not from when the
+    # watcher was started: the whole point is to watch the play session, and the
+    # game may take a minute to come up after the launcher is clicked.
+    appeared_at = None
     while True:
         elapsed = time.time() - start
         now_alive = alive()
         size, line = log_state()
         grew = "" if last_size is None or size == last_size else "  (log grew)"
+        if now_alive and appeared_at is None:
+            appeared_at = time.time()
+            print("[%6.1fs] game process appeared, watching for %ds" % (elapsed, seconds),
+                  flush=True)
         print("[%6.1fs] alive=%s log=%d%s  %s" % (elapsed, now_alive, size, grew, line),
               flush=True)
         last_size = size
         if was_alive is None and not now_alive:
-            print("[%6.1fs] the game is not running - start it, or check the image name"
+            print("[%6.1fs] the game is not running yet - waiting for it to start"
                   % elapsed, flush=True)
         elif not now_alive and was_alive:
             print("[%6.1fs] PROCESS GONE - it died between the previous sample and this one"
@@ -66,8 +74,8 @@ def main():
             print("last log line: %s" % line, flush=True)
             return 1
         was_alive = now_alive
-        if elapsed >= seconds:
-            state = "process still alive" if now_alive else "process never appeared"
+        if appeared_at is not None and time.time() - appeared_at >= seconds:
+            state = "process still alive" if now_alive else "process died at the end"
             print("[%6.1fs] window complete, %s" % (elapsed, state), flush=True)
             return 0 if now_alive else 1
         time.sleep(step)
