@@ -121,6 +121,10 @@ def main():
     if len(args) != 2:
         raise SystemExit("usage: push_via_api.py <owner/repo> <commit> [--ref main]")
     slug, sha = args
+    # Accept a short SHA or a ref, but compare against the full 40 characters:
+    # the server always answers with the full id, so comparing a short one would
+    # report a mismatch on a commit it actually rebuilt byte for byte.
+    sha = git("rev-parse", "--verify", sha + "^{commit}").strip()
 
     token = os.environ.get("GITHUB_TOKEN") or token_from_credential_helper()
     if not token:
