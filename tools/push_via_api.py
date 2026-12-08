@@ -131,6 +131,11 @@ def main():
     committer = split_ident(fields["committer"])
     parent = fields["parent"]
 
+    # The base must be the tree the parent commit points at, not this commit's
+    # own tree - that one does not exist on the server yet, and naming it as the
+    # base is what "base_tree is not a valid tree oid" means.
+    parent_tree = git("rev-parse", "%s^{tree}" % parent).strip()
+
     changed = [p for p in git("diff", "--name-only", parent, sha).split("\n") if p]
 
     # Blobs are addressed by their git hash, which is content-derived, so the
@@ -151,10 +156,14 @@ def main():
         print("blob %s %s" % (created["sha"][:12], path))
 
     tree = call("POST", "/repos/%s/git/trees" % slug, token, {
-        "base_tree": fields["tree"],
+        "base_tree": parent_tree,
         "tree": entries,
     })
-    print("tree %s" % tree["sha"][:12])
+    if tree["sha"] != fields["tree"]:
+        raise SystemExit(
+            "server built tree %s but local is %s; refusing to continue." % (tree["sha"], fields["tree"])
+        )
+    print("tree %s (matches local)" % tree["sha"][:12])
 
     commit = call("POST", "/repos/%s/git/commits" % slug, token, {
         "message": message,
