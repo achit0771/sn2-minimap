@@ -137,9 +137,20 @@ tools/
   pdb_multi.py       一次扫描批量搜多个片段
   rva_sym.py         反查地址属于哪个符号
   watch_process.py   盯进程与日志，崩溃时定位到最后一行
+  push_via_api.py    走 GitHub API 推提交（github.com:443 连不上时的替代）
   dump_prologue.py   导出 hook 点前导码
   smoke_test.cpp     离线加载测试
 ```
+
+### 推不上去的时候
+
+这台机器上 `git push` 会失败：`github.com:443` 连接被重置或 21 秒超时，而 `api.github.com` 和 `codeload.github.com` 正常。用 `tools/push_via_api.py` 走 Git Data API 代替：
+
+```
+python tools/push_via_api.py achit0771/sn2-minimap <commit>
+```
+
+它把同一个提交在服务端重建 —— 同一个 base tree、同一批 blob、同样的作者/提交者与时间戳。Git 的对象哈希是确定性的，所以只要每个字段都还原正确，服务端算出的 SHA 就等于本地那个，两条历史自然对齐，不需要 merge。脚本会核对 SHA，对不上就拒绝移动 ref。
 
 ## 已知限制
 
