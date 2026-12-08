@@ -139,6 +139,8 @@ WANTED = [
     # --- game data --------------------------------------------------------
     ("RVA_GEngine", "?GEngine@@3PEAVUEngine@@EA", "root of the object graph"),
     ("RVA_GWorld", "?GWorld@@3VUWorldProxy@@A", "current world (UWorldProxy)"),
+    ("RVA_GIsRequestingExit", "?GIsRequestingExit@@3_NA",
+     "set while the engine shuts down; everything else is suspect once it flips"),
     ("RVA_GUObjectArray", "?GUObjectArray@@3VFUObjectArray@@A", "all live UObjects"),
     ("RVA_World_Tick", "?Tick@UWorld@@QEAAXW4ELevelTick@@M@Z", "SN2LAN hooks this - do not use"),
     ("RVA_GameViewportClient_Tick", "?Tick@UGameViewportClient@@UEAAXM@Z",

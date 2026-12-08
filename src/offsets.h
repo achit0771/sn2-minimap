@@ -40,6 +40,8 @@ constexpr uintptr_t RVA_ImDrawList_PathArcTo = 0x06088B80;
 constexpr uintptr_t RVA_GEngine = 0x0DC4AED8;
 // current world (UWorldProxy)
 constexpr uintptr_t RVA_GWorld = 0x0DC47A08;
+// set while the engine shuts down; everything else is suspect once it flips
+constexpr uintptr_t RVA_GIsRequestingExit = 0x0D98B5A4;
 // all live UObjects
 constexpr uintptr_t RVA_GUObjectArray = 0x0DA7F670;
 // SN2LAN hooks this - do not use

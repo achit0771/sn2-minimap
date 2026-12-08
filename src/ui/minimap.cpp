@@ -28,16 +28,21 @@ Layout layoutFor(const Painter& painter, const Config& cfg) {
 
 // World-space offset -> disc-space offset, rotated so the player always faces
 // up. "Forward" is -Y on screen, which is what players expect from a minimap.
-void worldToDisc(double dx, double dz, double heading, double scale, float* outX, float* outY) {
+//
+// The map plane is world XY, not XZ. UE keeps Z as the vertical axis, and the
+// game's own telemetry confirms it: diving takes Z from 2.4 to -13.8 while the
+// forward vector's Z component stays 0.00. Feeding Z into a horizontal axis
+// makes the disc swing wildly as the player changes depth.
+void worldToDisc(double dx, double dy, double heading, double scale, float* outX, float* outY) {
     // Rotate the world vector into player space.
     const double c = std::cos(-heading);
     const double s = std::sin(-heading);
-    const double px = dx * c - dz * s;
-    const double pz = dx * s + dz * c;
-    // +X (world east when facing north) maps to screen +X; +Z maps to screen
+    const double px = dx * c - dy * s;
+    const double py = dx * s + dy * c;
+    // +X (world east when facing north) maps to screen +X; +Y maps to screen
     // -Y so that "ahead" points up.
     *outX = static_cast<float>(px * scale);
-    *outY = static_cast<float>(-pz * scale);
+    *outY = static_cast<float>(-py * scale);
 }
 
 void drawBackdrop(Painter& p, const Layout& l, const Config& cfg) {
@@ -81,13 +86,15 @@ void drawNorthMarker(Painter& p, const Layout& l, const PlayerState& player, con
     if (!cfg.showNorthMarker) {
         return;
     }
-    // North is world -Z in Subnautica's convention (Z grows towards the south),
-    // so the marker slides around the rim as the player turns.
+    // The map plane is XY, so north is a direction in that plane. Which sign of
+    // Y is north is not something the engine tells us through the symbols we
+    // use, so it comes from the config and is settled by walking to a known
+    // landmark once. Flipping this value flips the marker to the other rim.
     const double northX = 0.0;
-    const double northZ = -1.0;
+    const double northY = cfg.northIsNegativeY ? -1.0 : 1.0;
     float ox = 0.0f;
     float oy = 0.0f;
-    worldToDisc(northX, northZ, player.heading, l.radius, &ox, &oy);
+    worldToDisc(northX, northY, player.heading, l.radius, &ox, &oy);
 
     const float len = std::sqrt(ox * ox + oy * oy);
     if (len < 1e-3f) {
@@ -118,8 +125,11 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
         y -= lineHeight;
     }
     if (cfg.showCoordinates) {
-        std::snprintf(buffer, sizeof(buffer), "X %.0f  Z %.0f", player.location.X / 100.0,
-                      player.location.Z / 100.0);
+        // Print all three engine axes rather than guessing which pair the game
+        // shows on its own HUD, so the numbers can be checked against any
+        // in-game readout without translating axis names in your head.
+        std::snprintf(buffer, sizeof(buffer), "X %.0f  Y %.0f  Z %.0f", player.location.X / 100.0,
+                      player.location.Y / 100.0, player.location.Z / 100.0);
         p.textSized(x, y, cfg.colText, buffer, size);
     }
 }

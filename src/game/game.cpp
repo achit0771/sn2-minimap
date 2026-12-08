@@ -53,6 +53,17 @@ void GameReader::setWorld(void* world) {
 }
 
 void GameReader::refresh() {
+    // Once the engine starts shutting down, every pointer in the object graph is
+    // suspect: worlds, controllers and pawns are freed in an order we do not
+    // control, and GWorld keeps pointing at memory that is already gone. The
+    // engine exposes its own "we are leaving" flag, so trust that instead of
+    // trying to validate each pointer in turn.
+    const bool exiting = *reinterpret_cast<const bool*>(base_ + rva::RVA_GIsRequestingExit);
+    if (exiting) {
+        snapshot_.valid = false;
+        return;
+    }
+
     // GEngine is populated after the engine starts, which is later than our
     // DllMain, so re-read it until it appears. It is a stable global after
     // that, so the read is cheap and idempotent.
@@ -65,21 +76,34 @@ void GameReader::refresh() {
         SN2MM_INFO("GEngine appeared: %p", engine_);
     }
 
-    // GWorld is read every frame rather than cached: it goes null while a level
-    // transition is in flight, and a stale pointer across that window points at
-    // a torn-down world. Reading the global is one dereference.
-    if (world_ == nullptr) {
-        world_ = readGlobalObject(base_, rva::RVA_GWorld);
-        if (world_ != nullptr) {
-            SN2MM_INFO("GWorld appeared: %p", world_);
+    // GWorld is re-read every frame, not cached until null. It is replaced on
+    // every level transition - returning to the lobby, loading a save, starting
+    // a new game - and the pointer we cached then belongs to a world the engine
+    // has already destroyed. Dereferencing it faults deep inside the engine's
+    // object graph, which is how the first long run died:
+    //   tbs.dll -> UGameplayStatics::GetPlayerPawn -> GetPlayerController
+    //           -> UEngine::GetWorldFromContextObject -> access violation
+    // The read is a single dereference, so there is no reason to cache it.
+    void* world = readGlobalObject(base_, rva::RVA_GWorld);
+    if (world != world_) {
+        if (world == nullptr) {
+            SN2MM_INFO("GWorld went null (level transition)");
+        } else {
+            SN2MM_INFO("GWorld changed: %p -> %p", world_, world);
         }
+        world_ = world;
+        // Both of these belong to the world we just dropped, so they die with
+        // it. Clearing them forces a fresh resolve on the next line.
+        playerController_ = nullptr;
+        pawn_ = nullptr;
+        snapshot_.valid = false;
     }
     if (world_ == nullptr) {
         snapshot_.valid = false;
         return;
     }
 
-    // The controller survives the whole session, so resolve it once.
+    // Re-resolved whenever the block above cleared it, i.e. once per world.
     if (playerController_ == nullptr) {
         playerController_ = getFirstLocalPlayerController_(engine_, world_);
         if (playerController_ == nullptr) {
