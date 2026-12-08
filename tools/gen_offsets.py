@@ -15,8 +15,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
-PDB = r"D:\Steam\steamapps\common\Subnautica2\Subnautica2\Binaries\Win64\Subnautica2-Win64-Test.pdb"
-EXE = r"D:\Steam\steamapps\common\Subnautica2\Subnautica2\Binaries\Win64\Subnautica2-Win64-Test.exe"
+sys.path.insert(0, HERE)
+from gamepaths import exe_path, pdb_path
+
+PDB = pdb_path()
+EXE = exe_path()
 OUT = os.path.join(ROOT, "src", "offsets.h")
 
 S_PUB32 = 0x110E

@@ -26,7 +26,7 @@ Subnautica 2 的小地图模组。当前版本是一个可运行的骨架：屏�
 ## 安装
 
 ```
-Subnautica2\Binaries\Win64\
+<游戏安装根>\Subnautica2\Binaries\Win64\
     Subnautica2-Win64-Test.exe
     tbs.dll            <- 放这里
 ```
@@ -36,6 +36,26 @@ Subnautica2\Binaries\Win64\
 卸载：删掉 `tbs.dll`。
 
 日志在同一个目录下的 `sn2minimap.log`，每次启动重写。出问题先看它。
+
+### 游戏目录怎么定位
+
+`deploy.bat` 和 `tools/` 下的脚本都不硬编码盘符，按以下顺序找游戏：
+
+1. `%SN2_DIR%` — 直接指向 `Binaries\Win64`
+2. `%SN2_GAME_DIR%` — 指向安装根（含 `version.json` 的那层）
+3. **Steam 库自动探测** — 读注册表拿 Steam 路径，再解析 `libraryfolders.vdf`，遍历所有库和盘符
+
+都没找到就报错并提示设哪个变量。想显式指定：
+
+```
+set SN2_GAME_DIR=C:\Program Files (x86)\Steam\steamapps\common\Subnautica2
+```
+
+然后 `deploy.bat` 直接双击即可。单独检查解析结果：
+
+```
+python tools\gamepaths.py
+```
 
 ## 构建
 
@@ -72,6 +92,8 @@ python tools/gen_offsets.py
 
 它读游戏自带的 PDB，2 秒扫完 134 万个公共符号，重写 `src/offsets.h`。如果某个符号找不到了，脚本以非零码退出并列出缺哪个，不会生成半张表。
 
+脚本通过 `tools/gamepaths.py` 定位 PDB，规则同上（`SN2_GAME_DIR` / `SN2_DIR` / Steam 自动探测）。
+
 然后重新编译、重新部署。
 
 运行时还有一道防线：`hooksInstall()` 会先比对两个 hook 点的前导码字节。构建号对不上就直接拒绝挂钩并写日志 —— 因为 MinHook 挂错地址不会报错，只会把引擎冻住。
@@ -96,6 +118,7 @@ src/
   util/
     log.h/.cpp       文件日志
 tools/
+  gamepaths.py       定位游戏安装（环境变量 + Steam 库探测）
   gen_offsets.py     PDB -> offsets.h
   pdb_symbols.py     纯 stdlib 的 PDB 读取器
   pdb_find.py        按修饰名查符号
@@ -111,4 +134,4 @@ tools/
 
 ## 许可
 
-代码原创。MinHook 在 `third_party/minhook`，BSD 2-Clause，见其 `LICENSE.txt`。
+MIT，见 [LICENSE](LICENSE)。内嵌的 MinHook 在 `third_party/minhook`，BSD 2-Clause，见其 `LICENSE.txt`。

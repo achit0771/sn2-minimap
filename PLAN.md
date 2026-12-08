@@ -18,14 +18,14 @@
 
 ### ✅ 阻塞项已解除：experimental 分支可以直接开发（2026-12-08 实机验证）
 
-**结论：不用切 stable，不用装副本，就在你现在的 experimental 上做。**
+**结论：不用切 stable，不用装副本，直接在 experimental 分支上开发。**
 
 原先的阻塞来自「必须用 UE4SS」。**这个前提是错的** —— 已验证出一条完全绕开 UE4SS 的路。
 
 #### 证据链
 
-**1. 你的安装确实是 experimental，且构建号明确**
-`D:\Steam\steamapps\common\Subnautica2\version.json`（UTF-16）：
+**1. 安装确实是 experimental，且构建号明确**
+`<游戏安装根>\version.json`（UTF-16）：
 ```
 "build_server_label": "277_TEST_RELEASE02DEV_CL-141370_B-116"
 "changelist": 141370    "config": "Test"    "branch": "//Project/SN2-Release-0.2-dev-UE"
@@ -123,8 +123,8 @@
 
 #### 仍待解决（不阻塞）
 
-1. **结构体成员偏移**：PDB 的 TPI 流里确实有 1,384,642 条类型记录（含类大小与成员数），但我的 `LF_FIELDLIST` 解析器还没跑通（`field` 引用读出为 0）。绕行方案：运行时用 `GObjects` 遍历 + `UClass` 反射拿属性偏移，不依赖 PDB 类型流。
-2. **本机无 C++ 编译器**：需装 MinGW-w64 或 MSVC（winget 可用）。SN2LAN 的构建链是 `cmake + Ninja + x86_64-w64-mingw32-g++`，链接 `-static -static-libgcc -static-libstdc++`（游戏目录没有 libstdc++）。
+1. **结构体成员偏移**：PDB 的 TPI 流里确实有 1,384,642 条类型记录（含类大小与成员数），但 `LF_FIELDLIST` 解析器还没跑通（`field` 引用读出为 0）。绕行方案：运行时用 `GObjects` 遍历 + `UClass` 反射拿属性偏移，不依赖 PDB 类型流。
+2. **需要 C++ 工具链**：装 MinGW-w64（`winget install BrechtSanders.WinLibs.POSIX.UCRT`）。SN2LAN 的构建链是 `cmake + Ninja + x86_64-w64-mingw32-g++`，链接 `-static -static-libgcc -static-libstdc++`（游戏目录没有 libstdc++）。
 3. **坐标轴映射**：仍需 S0 实机用 3 个已知点标定。
 
 ### ❌ 已否决：切 stable / 装第二份副本
@@ -305,7 +305,7 @@ ImGui::NewFrame observed (#1..#3) (hooks.cpp:541)
 一次性烘焙成 `map_<worldname>.bin`（float 网格）+ 预览 PNG，缓存在模组目录。
 
 > ⚠️ 这条路需要 `ULandscapeInfo` / `ULandscapeComponent` 的**成员偏移**。
-> PDB 里已有这些类的类型记录（TPI 流 1,384,642 条），但我的 `LF_FIELDLIST` 解析器还没跑通。
+> PDB 里已有这些类的类型记录（TPI 流 1,384,642 条），但 `LF_FIELDLIST` 解析器还没跑通。
 > 备选：运行时用 `UClass` 反射（`FindPropertyByName`）拿偏移，不依赖 PDB 类型流。
 
 **方案 T2：射线网格烘焙（通用、慢）**
@@ -465,7 +465,7 @@ void build_minimap(const Player& p, const MarkerList& ms, float zoom, DrawList& 
 
 | 难点 | 风险 | 对策 |
 |---|---|---|
-| 本机没有 C++ 编译器 | **高（当前唯一硬阻塞）** | `winget install` 装 MinGW-w64 或 MSVC BuildTools；参照 SN2LAN 的 `cmake + Ninja + x86_64-w64-mingw32-g++`，链接 `-static -static-libgcc -static-libstdc++` |
+| 需要 C++ 工具链 | **高（当前唯一硬阻塞）** | `winget install BrechtSanders.WinLibs.POSIX.UCRT` 装 MinGW-w64；`cmake + Ninja + x86_64-w64-mingw32-g++`，链接 `-static -static-libgcc -static-libstdc++` |
 | 结构体成员偏移未知 | 中 | PDB 的 TPI 流有 1,384,642 条类型记录，`LF_FIELDLIST` 解析器待修；备选走 `UClass` 反射 `FindPropertyByName` |
 | 地形数据不存在 | 高 | T1 读 Landscape 高度图，失败退 T2 射线烘焙；产物格式统一 |
 | EA 更新改类名 / 蓝图路径 | 中 | 类名集中 `classes.h`；地址集中 `offsets.h` 且脚本生成 |
@@ -519,16 +519,16 @@ void build_minimap(const Player& p, const MarkerList& ms, float zoom, DrawList& 
 
 ---
 
-## 附：本机实测数据（2026-12-08）
+## 附：实测数据（2026-12-08）
 
 | 项 | 值 |
 |---|---|
-| 游戏安装路径 | `D:\Steam\steamapps\common\Subnautica2\` |
+| 游戏安装路径 | 由 `tools/gamepaths.py` 解析（`SN2_GAME_DIR` / `SN2_DIR` / Steam 库自动探测） |
 | 构建 | `0.2.0.1-141370`，`config=Test`，branch `//Project/SN2-Release-0.2-dev-UE` |
 | 分支 | experimental（`appmanifest_1962700.acf` 中 `BetaKey = experimental`） |
 | 安装体积 | 19.57 GB / 369 文件 |
 | 主 exe | `Subnautica2\Binaries\Win64\Subnautica2-Win64-Test.exe`（240 MB） |
 | 符号文件 | `Subnautica2-Win64-Test.pdb`（2.15 GB，1,337,658 公共符号） |
 | 已装模组 | SN2LAN v0.1.0（`dwmapi.dll` 代理） |
-| 本机编译器 | **无**（gcc/g++/clang/cmake/ninja/msbuild 均不存在） |
-| Python | `C:\Users\HP\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe`（3.12） |
+| 编译器 | MinGW-w64 UCRT（`winget install BrechtSanders.WinLibs.POSIX.UCRT`）+ CMake ≥ 3.20 + Ninja |
+| Python | 3.12（仅 `tools/` 下的分析脚本需要，纯 stdlib） |

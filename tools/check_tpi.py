@@ -9,8 +9,12 @@ engineering needed.
 import struct
 import sys
 
-PDB = r"D:\Steam\steamapps\common\Subnautica2\Subnautica2\Binaries\Win64\Subnautica2-Win64-Test.pdb"
-EXE = r"D:\Steam\steamapps\common\Subnautica2\Subnautica2\Binaries\Win64\Subnautica2-Win64-Test.exe"
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+from gamepaths import exe_path as _exe, pdb_path as _pdb
+
+PDB = _pdb()
+EXE = _exe()
 
 LF_STRUCTURE = 0x1505
 LF_CLASS = 0x1504

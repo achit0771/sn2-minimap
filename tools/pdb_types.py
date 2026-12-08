@@ -17,7 +17,11 @@ TPI header (56 bytes, version 20040203):
 import struct
 import sys
 
-PDB = r"D:\Steam\steamapps\common\Subnautica2\Subnautica2\Binaries\Win64\Subnautica2-Win64-Test.pdb"
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+from gamepaths import pdb_path as _pdb
+
+PDB = _pdb()
 
 LF_FIELDLIST = 0x1203
 LF_MEMBER = 0x150D
