@@ -7,14 +7,13 @@ Scans the PDB symbol stream once and prints every public symbol whose decorated
 name contains one of the given substrings. Each pattern is capped so the output
 stays readable.
 """
+import os
+import struct
 import sys
 import time
 
-import os as _os
-_sys = sys
-_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pdb_symbols as ps
-import struct
 
 LIMIT = 40
 
@@ -28,7 +27,7 @@ def main(argv):
     t0 = time.time()
     msf = ps.Msf(ps.PDB)
     _image_base, secs = ps.read_pe_sections(ps.EXE)
-    sym_stream = 11
+    sym_stream = ps.sym_record_stream(msf)
 
     hits = {k: [] for k in keys}
     counts = {k: 0 for k in keys}

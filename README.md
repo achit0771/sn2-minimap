@@ -128,6 +128,7 @@ tools/
   pdb_find.py        按修饰名查符号
   pdb_multi.py       一次扫描批量搜多个片段
   rva_sym.py         反查地址属于哪个符号
+  watch_process.py   盯进程与日志，崩溃时定位到最后一行
   dump_prologue.py   导出 hook 点前导码
   smoke_test.cpp     离线加载测试
 ```

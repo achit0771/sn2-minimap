@@ -115,6 +115,43 @@ class Msf:
             i += run
 
 
+def sym_record_stream(msf):
+    """Index of the symbol record stream, as declared by the DBI stream.
+
+    Stream 11 happens to hold it in this particular PDB, but that number is a
+    coincidence of the build, not a rule - the DBI header names the real one.
+    """
+    dbi = msf.read_stream(3)
+    return struct.unpack_from("<H", dbi, 20)[0]
+
+
+def iter_public_symbols(msf, secs, chunk=8 << 20):
+    """Yield (name, rva) for every S_PUB32 in the symbol record stream.
+
+    The S_PUB32 payload carries a section-relative offset plus a 1-based
+    section index, so the section's virtual address must be added to obtain a
+    true RVA. Getting this wrong shifts every code address by 0x1000 and every
+    data address by megabytes - MinHook would then hook the wrong bytes.
+
+    Streams in chunks so the 2.15 GB PDB never has to fit in RAM.
+    """
+    leftover = b""
+    for chunk_bytes in msf.iter_stream(sym_record_stream(msf), chunk):
+        buf = leftover + chunk_bytes
+        pos, n = 0, len(buf)
+        while pos + 4 <= n:
+            length = struct.unpack_from("<H", buf, pos)[0]
+            if length < 2 or pos + 2 + length > n:
+                break
+            if struct.unpack_from("<H", buf, pos + 2)[0] == S_PUB32 and length > 10:
+                off, seg = struct.unpack_from("<IH", buf, pos + 8)
+                end = buf.find(b"\0", pos + 14)
+                if end > 0 and 1 <= seg <= len(secs):
+                    yield buf[pos + 14:end].decode("utf-8", "replace"), secs[seg - 1][1] + off
+            pos += 2 + length
+        leftover = buf[pos:]
+
+
 def main():
     t0 = time.time()
     image_base, secs = read_pe_sections(EXE)
