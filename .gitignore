@@ -1,0 +1,35 @@
+# --- build output ---
+build/
+build*/
+cmake-build-*/
+*.o
+*.a
+*.obj
+*.lib
+*.pdb
+*.ilk
+*.exp
+
+# --- mod binaries ---
+# The compiled proxy DLL is a release artifact, not source.
+tbs.dll
+*.dll.disabled
+backup_*.dll
+
+# --- runtime logs ---
+*.log
+
+# --- screenshots produced by tools/capture_window.py ---
+tools/capture_*.png
+
+# --- python ---
+__pycache__/
+*.pyc
+*.pyo
+
+# --- editor / OS ---
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini

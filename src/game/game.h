@@ -1,0 +1,79 @@
+// game.h - reads player state out of the running game.
+//
+// All access goes through functions whose addresses came from the shipped PDB,
+// so nothing here relies on struct member offsets we would have to guess. The
+// chain is:
+//
+//   UWorld*  (captured by the UWorld::Tick detour)
+//     -> UEngine::GetFirstLocalPlayerController(world)   -> APlayerController*
+//     -> UGameplayStatics::GetPlayerPawn(world, 0)       -> APawn*
+//     -> AActor::GetActorLocation() / GetActorForwardVector()
+//
+// Calls must happen on the game thread. The Tick detour is the game thread, so
+// refresh() is called from there and the renderer only ever reads the snapshot.
+#pragma once
+
+#include <cstdint>
+
+#include "game/types.h"
+
+namespace sn2mm {
+
+struct PlayerState {
+    bool valid = false;
+    FVector location;   // world-space, centimetres
+    FVector forward;    // unit vector
+    double heading = 0.0;  // radians, atan2(forward.Y, forward.X)
+    float depth = 0.0f;    // metres below the surface (positive = deeper)
+    uint64_t updatedTick = 0;
+};
+
+class GameReader {
+public:
+    bool init(uintptr_t moduleBase);
+
+    // Stores the world pointer handed to us by the Tick detour. Cheap enough to
+    // call every frame; it only records the pointer.
+    void setWorld(void* world);
+
+    // Pulls fresh player state. Must be called on the game thread.
+    void refresh();
+
+    // Latest snapshot. Safe to read from any thread.
+    const PlayerState& player() const { return snapshot_; }
+
+    bool haveWorld() const { return world_ != nullptr; }
+
+private:
+    void* world_ = nullptr;
+    void* playerController_ = nullptr;
+    void* pawn_ = nullptr;
+    uintptr_t base_ = 0;
+
+    PlayerState snapshot_;
+
+    using FnGetFirstLocalPlayerController = void* (*)(void* engine, const void* world);
+    using FnGetPlayerPawn = void* (*)(const void* worldContext, int playerIndex);
+    // Both return TVector<double> (24 bytes) by value, which MSVC x64 returns
+    // through a hidden buffer. On a *member* function `this` still arrives in
+    // RCX and the hidden buffer goes to RDX - the reverse of the Itanium ABI.
+    // Verified in the shipped binary:
+    //   AActor::GetActorLocation   0x041A2A20 -> mov 0x1c0(%rcx),%rax ... movups %xmm0,(%rdx)
+    //   AActor::GetForwardVector   0x066F72B0 -> mov 0x1c0(%rcx),%rcx ... mov %rdx,%rbx
+    // So declaring these as free functions with (self, out) is what makes the
+    // registers line up. Getting this order wrong writes the vector over the
+    // actor's vtable instead of the output buffer.
+    using FnGetActorLocation = void (*)(const void* self, FVector* out);
+    using FnGetActorForwardVector = void (*)(const void* self, FVector* out);
+    using FnGetWorld = void* (*)(const void* object);
+
+    FnGetFirstLocalPlayerController getFirstLocalPlayerController_ = nullptr;
+    FnGetPlayerPawn getPlayerPawn_ = nullptr;
+    FnGetActorLocation getActorLocation_ = nullptr;
+    FnGetActorForwardVector getActorForwardVector_ = nullptr;
+    FnGetWorld getWorld_ = nullptr;
+
+    void* engine_ = nullptr;
+};
+
+}  // namespace sn2mm

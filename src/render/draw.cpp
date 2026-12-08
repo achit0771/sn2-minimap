@@ -1,0 +1,160 @@
+#include "render/draw.h"
+
+#include <cmath>
+
+#include "offsets.h"
+#include "util/log.h"
+
+namespace sn2mm {
+
+namespace {
+
+template <typename T>
+T resolve(uintptr_t base, uintptr_t rva, const char* name) {
+    T fn = reinterpret_cast<T>(base + rva);
+    if (fn == nullptr) {
+        SN2MM_ERROR("failed to resolve %s (rva 0x%llX)", name,
+                    static_cast<unsigned long long>(rva));
+    }
+    return fn;
+}
+
+}  // namespace
+
+bool Painter::init(uintptr_t moduleBase) {
+    getForegroundDrawList_ =
+        resolve<FnGetForegroundDrawList>(moduleBase, rva::RVA_ImGui_GetForegroundDrawList,
+                                         "ImGui::GetForegroundDrawList");
+    getIO_ = resolve<FnGetIO>(moduleBase, rva::RVA_ImGui_GetIO, "ImGui::GetIO");
+    addLine_ = resolve<FnAddLine>(moduleBase, rva::RVA_ImDrawList_AddLine, "AddLine");
+    addCircle_ = resolve<FnAddCircle>(moduleBase, rva::RVA_ImDrawList_AddCircle, "AddCircle");
+    addCircleFilled_ = resolve<FnAddCircleFilled>(moduleBase, rva::RVA_ImDrawList_AddCircleFilled,
+                                                  "AddCircleFilled");
+    addRect_ = resolve<FnAddRect>(moduleBase, rva::RVA_ImDrawList_AddRect, "AddRect");
+    addRectFilled_ = resolve<FnAddRectFilled>(moduleBase, rva::RVA_ImDrawList_AddRectFilled,
+                                              "AddRectFilled");
+    addTriangleFilled_ = resolve<FnAddTriangleFilled>(moduleBase, rva::RVA_ImDrawList_AddTriangleFilled,
+                                                      "AddTriangleFilled");
+    addPolyline_ = resolve<FnAddPolyline>(moduleBase, rva::RVA_ImDrawList_AddPolyline, "AddPolyline");
+    addConvexPolyFilled_ = resolve<FnAddConvexPolyFilled>(
+        moduleBase, rva::RVA_ImDrawList_AddConvexPolyFilled, "AddConvexPolyFilled");
+    addText_ = resolve<FnAddText>(moduleBase, rva::RVA_ImDrawList_AddText, "AddText");
+    pathArcTo_ = resolve<FnPathArcTo>(moduleBase, rva::RVA_ImDrawList_PathArcTo, "PathArcTo");
+
+    const bool ok = getForegroundDrawList_ != nullptr && getIO_ != nullptr && addLine_ != nullptr &&
+                    addCircle_ != nullptr && addCircleFilled_ != nullptr && addRect_ != nullptr &&
+                    addRectFilled_ != nullptr && addTriangleFilled_ != nullptr &&
+                    addPolyline_ != nullptr && addConvexPolyFilled_ != nullptr &&
+                    addText_ != nullptr && pathArcTo_ != nullptr;
+    SN2MM_INFO("painter init %s", ok ? "ok" : "FAILED");
+    return ok;
+}
+
+void Painter::beginFrame() {
+    drawList_ = nullptr;
+    if (getForegroundDrawList_ == nullptr) {
+        return;
+    }
+    drawList_ = getForegroundDrawList_();
+
+    // Display size is authoritative for where to anchor the minimap; fall back
+    // to the last known good value if ImGui has not initialised yet.
+    if (getIO_ != nullptr) {
+        const ImGuiIOHead* io = getIO_();
+        if (io != nullptr && io->DisplaySize.x > 1.0f && io->DisplaySize.y > 1.0f) {
+            width_ = io->DisplaySize.x;
+            height_ = io->DisplaySize.y;
+        }
+    }
+}
+
+void Painter::line(float x0, float y0, float x1, float y1, ImU32 col, float thickness) {
+    if (drawList_ == nullptr || addLine_ == nullptr) {
+        return;
+    }
+    addLine_(drawList_, ImVec2{x0, y0}, ImVec2{x1, y1}, col, thickness);
+}
+
+void Painter::circle(float cx, float cy, float radius, ImU32 col, float thickness) {
+    if (drawList_ == nullptr || addCircle_ == nullptr) {
+        return;
+    }
+    addCircle_(drawList_, ImVec2{cx, cy}, radius, col, 0, thickness);
+}
+
+void Painter::circleFilled(float cx, float cy, float radius, ImU32 col) {
+    if (drawList_ == nullptr || addCircleFilled_ == nullptr) {
+        return;
+    }
+    addCircleFilled_(drawList_, ImVec2{cx, cy}, radius, col, 0);
+}
+
+void Painter::rect(float x0, float y0, float x1, float y1, ImU32 col, float thickness) {
+    if (drawList_ == nullptr || addRect_ == nullptr) {
+        return;
+    }
+    addRect_(drawList_, ImVec2{x0, y0}, ImVec2{x1, y1}, col, 0.0f, 0, thickness);
+}
+
+void Painter::rectFilled(float x0, float y0, float x1, float y1, ImU32 col, float rounding) {
+    if (drawList_ == nullptr || addRectFilled_ == nullptr) {
+        return;
+    }
+    addRectFilled_(drawList_, ImVec2{x0, y0}, ImVec2{x1, y1}, col, rounding, 0);
+}
+
+void Painter::triangleFilled(float x0, float y0, float x1, float y1, float x2, float y2, ImU32 col) {
+    if (drawList_ == nullptr || addTriangleFilled_ == nullptr) {
+        return;
+    }
+    addTriangleFilled_(drawList_, ImVec2{x0, y0}, ImVec2{x1, y1}, ImVec2{x2, y2}, col);
+}
+
+void Painter::polyline(const ImVec2* pts, int count, ImU32 col, float thickness, bool closed) {
+    if (drawList_ == nullptr || addPolyline_ == nullptr || pts == nullptr || count < 2) {
+        return;
+    }
+    // ImDrawFlags_Closed == 1. Passing it closes the loop without duplicating
+    // the first point, which keeps the segment count exact.
+    addPolyline_(drawList_, pts, count, col, closed ? 1 : 0, thickness);
+}
+
+void Painter::convexFilled(const ImVec2* pts, int count, ImU32 col) {
+    if (drawList_ == nullptr || addConvexPolyFilled_ == nullptr || pts == nullptr || count < 3) {
+        return;
+    }
+    addConvexPolyFilled_(drawList_, pts, count, col);
+}
+
+void Painter::text(float x, float y, ImU32 col, const char* text) {
+    if (drawList_ == nullptr || addText_ == nullptr || text == nullptr) {
+        return;
+    }
+    addText_(drawList_, ImVec2{x, y}, col, text, nullptr);
+}
+
+void Painter::arc(float cx, float cy, float radius, float a0, float a1, ImU32 col,
+                  float thickness, int segments) {
+    if (drawList_ == nullptr || pathArcTo_ == nullptr || addPolyline_ == nullptr) {
+        return;
+    }
+    if (segments < 2) {
+        segments = 2;
+    }
+    // Build the arc as a polyline by hand instead of using PathArcTo +
+    // PathStroke: the path API mutates ImDrawList state we would then have to
+    // clear, and a stray path left open corrupts the game's own UI.
+    static constexpr int kMaxSegments = 256;
+    if (segments > kMaxSegments) {
+        segments = kMaxSegments;
+    }
+    ImVec2 pts[kMaxSegments + 1];
+    const float step = (a1 - a0) / static_cast<float>(segments);
+    for (int i = 0; i <= segments; ++i) {
+        const float a = a0 + step * static_cast<float>(i);
+        pts[i] = ImVec2{cx + radius * std::cos(a), cy + radius * std::sin(a)};
+    }
+    addPolyline_(drawList_, pts, segments + 1, col, 0, thickness);
+}
+
+}  // namespace sn2mm

@@ -1,0 +1,11 @@
+# Normalise line endings in the repository; check out with LF everywhere.
+* text=auto eol=lf
+
+# Windows-only helpers keep CRLF so they run as-is from Explorer.
+*.bat text eol=crlf
+
+# Binary assets must never be touched.
+*.png binary
+*.dll binary
+*.exe binary
+*.pyc binary

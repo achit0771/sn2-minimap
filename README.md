@@ -1,0 +1,114 @@
+# SN2 Minimap
+
+Subnautica 2 的小地图模组。当前版本是一个可运行的骨架：屏幕左下角画一个圆盘，显示朝向、方位和坐标。
+
+支持 **experimental 分支 0.2.0.1-141370**（2026-11-27 构建）。
+
+## 它现在做什么
+
+- 左下角一个半透明圆盘，带边框、网格、两道距离环
+- 中心三角箭头 = 玩家位置与朝向（玩家永远在中心，永远朝上）
+- 圆盘边缘的 `N` 标记 = 正北方向，随玩家转向绕圈
+- 盘下两行读数：`X / Z` 坐标（米）与 `DEPTH` 深度（米）
+
+还没有：地形、地标、信标、迷雾、大地图。这些是后续里程碑，见 [PLAN.md](PLAN.md)。
+
+## 它怎么工作
+
+不用 UE4SS，也不用 Lua。就是三个步骤：
+
+1. **DLL 代理**。游戏从 `tbs.dll` 导入一个函数（`Tbsi_GetDeviceInfo`）。把一个同名 DLL 放在游戏 exe 旁边，Windows 会先加载它。我们的 `DllMain` 因此获得执行权。
+2. **MinHook 挂钩**。挂两个函数：`UWorld::Tick`（游戏线程，拿到世界指针）和 `ImGui::NewFrame`（每帧一次，画完再往下走）。
+3. **用游戏自己的 ImGui 画**。游戏界面本来就是 ImGui，`GetForegroundDrawList()` 直接给我们一块画布。
+
+所有函数地址都从**游戏随包发布的 PDB** 里查出来，写进 `src/offsets.h`。不扫内存特征码。
+
+## 安装
+
+```
+Subnautica2\Binaries\Win64\
+    Subnautica2-Win64-Test.exe
+    tbs.dll            <- 放这里
+```
+
+把 `build/tbs.dll` 复制进上面那个目录就行。启动游戏，左下角应该出现圆盘。
+
+卸载：删掉 `tbs.dll`。
+
+日志在同一个目录下的 `sn2minimap.log`，每次启动重写。出问题先看它。
+
+## 构建
+
+需要 MinGW-w64（UCRT 运行时）和 CMake ≥ 3.20。Windows 上最省事的装法：
+
+```
+winget install BrechtSanders.WinLibs.POSIX.UCRT
+```
+
+然后：
+
+```
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+产物是 `build/tbs.dll`（约 274 KB，静态链接，不依赖 libstdc++）。
+
+装好后跑一次冒烟测试，确认 DLL 能加载、导出能转发：
+
+```
+build\smoke_test.exe build\tbs.dll
+```
+
+它会在非游戏宿主里加载 DLL，验证 `Tbsi_GetDeviceInfo` 正确转发到 `System32\tbs.dll`，然后打印 `PASS`。
+
+## 游戏更新后怎么办
+
+重新生成地址表：
+
+```
+python tools/gen_offsets.py
+```
+
+它读游戏自带的 PDB，2 秒扫完 134 万个公共符号，重写 `src/offsets.h`。如果某个符号找不到了，脚本以非零码退出并列出缺哪个，不会生成半张表。
+
+然后重新编译、重新部署。
+
+运行时还有一道防线：`hooksInstall()` 会先比对两个 hook 点的前导码字节。构建号对不上就直接拒绝挂钩并写日志 —— 因为 MinHook 挂错地址不会报错，只会把引擎冻住。
+
+## 代码结构
+
+```
+src/
+  dllmain.cpp        进程附加、启动序列、宿主校验
+  proxy.cpp          tbs.dll 导出转发
+  hooks.cpp          MinHook 安装、前导码校验、两个 detour
+  offsets.h          自动生成，别手改
+  game/
+    types.h          FVector / 数学
+    game.h/.cpp      从引擎读玩家状态
+  render/
+    imgui_abi.h      ImGui 的 ABI 切片（只声明用到的部分）
+    draw.h/.cpp      唯一接触 ImGui 的层
+  ui/
+    config.h         尺寸、颜色、开关
+    minimap.h/.cpp   圆盘绘制
+  util/
+    log.h/.cpp       文件日志
+tools/
+  gen_offsets.py     PDB -> offsets.h
+  pdb_symbols.py     纯 stdlib 的 PDB 读取器
+  pdb_find.py        按修饰名查符号
+  dump_prologue.py   导出 hook 点前导码
+  smoke_test.cpp     离线加载测试
+```
+
+## 已知限制
+
+- **坐标轴映射未标定**。代码假设 Z 轴向上、深度 = `-Z`。需要进游戏对着已知地标核对，日志里每 2 秒会打印一行 `player raw: X=.. Y=.. Z=..` 供比对。这是 PLAN.md 里唯一还挂着"推测"的地方。
+- **只支持这一个构建**。别的版本会在前导码校验处拒绝启动，不会崩。
+- **和 SN2LAN 不冲突**。它占 `dwmapi.dll`，我们用 `tbs.dll`，互不干扰。
+
+## 许可
+
+代码原创。MinHook 在 `third_party/minhook`，BSD 2-Clause，见其 `LICENSE.txt`。

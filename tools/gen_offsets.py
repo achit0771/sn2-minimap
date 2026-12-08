@@ -1,0 +1,247 @@
+"""Generate src/offsets.h from the game's shipped PDB.
+
+Every RVA the mod needs is resolved here, by exact MSVC decorated name, and
+emitted as a C++ header. Re-run after a game update:
+
+    python tools/gen_offsets.py
+
+Exit code is non-zero if any required symbol is missing, so a build script can
+refuse to compile against a partially resolved table.
+"""
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+
+PDB = r"D:\Steam\steamapps\common\Subnautica2\Subnautica2\Binaries\Win64\Subnautica2-Win64-Test.pdb"
+EXE = r"D:\Steam\steamapps\common\Subnautica2\Subnautica2\Binaries\Win64\Subnautica2-Win64-Test.exe"
+OUT = os.path.join(ROOT, "src", "offsets.h")
+
+S_PUB32 = 0x110E
+
+
+class Msf:
+    def __init__(self, path):
+        self.f = open(path, "rb")
+        hdr = self.f.read(64)
+        if not hdr[:32].startswith(b"Microsoft C/C++ MSF 7.00"):
+            raise RuntimeError("not an MSF 7.0 PDB")
+        (self.block_size, _, _, self.dir_bytes, _,
+         self.block_map_addr) = struct.unpack_from("<IIIIII", hdr, 32)
+        nb = (self.dir_bytes + self.block_size - 1) // self.block_size
+        self.f.seek(self.block_map_addr * self.block_size)
+        db = struct.unpack("<%dI" % nb, self.f.read(nb * 4))
+        raw = b"".join(self._block(b) for b in db)[:self.dir_bytes]
+        n = struct.unpack_from("<I", raw, 0)[0]
+        sizes = struct.unpack_from("<%dI" % n, raw, 4)
+        off = 4 + n * 4
+        self.streams = []
+        for sz in sizes:
+            if sz == 0xFFFFFFFF:
+                self.streams.append((0, []))
+                continue
+            k = (sz + self.block_size - 1) // self.block_size
+            blocks = struct.unpack_from("<%dI" % k, raw, off) if k else ()
+            off += k * 4
+            self.streams.append((sz, list(blocks)))
+
+    def _block(self, i):
+        self.f.seek(i * self.block_size)
+        return self.f.read(self.block_size)
+
+    def read_stream(self, idx):
+        size, blocks = self.streams[idx]
+        return b"".join(self._block(b) for b in blocks)[:size]
+
+
+def read_pe_sections(path):
+    """Return [(name, virtual_address, virtual_size)] for each PE section."""
+    with open(path, "rb") as f:
+        data = f.read()
+    e = struct.unpack_from("<I", data, 0x3C)[0]
+    coff = e + 4
+    n = struct.unpack_from("<H", data, coff + 2)[0]
+    opt_size = struct.unpack_from("<H", data, coff + 16)[0]
+    opt = coff + 20
+    secs = []
+    s = opt + opt_size
+    for i in range(n):
+        o = s + i * 40
+        name = data[o:o + 8].rstrip(b"\0").decode("ascii", "replace")
+        vsize, vaddr = struct.unpack_from("<II", data, o + 8)
+        secs.append((name, vaddr, vsize))
+    return secs
+
+
+def iter_public_symbols(msf, secs):
+    """Yield (name, rva) for every S_PUB32 in the symbol record stream.
+
+    The S_PUB32 payload carries a section-relative offset plus a 1-based
+    section index, so the section's virtual address must be added to obtain a
+    true RVA. Getting this wrong shifts every code address by 0x1000 and every
+    data address by megabytes - MinHook would then happily hook the wrong
+    bytes and freeze the game.
+    """
+    dbi = msf.read_stream(3)
+    symrec_idx = struct.unpack_from("<H", dbi, 20)[0]
+    body = msf.read_stream(symrec_idx)
+    pos, n = 0, len(body)
+    while pos + 4 <= n:
+        length = struct.unpack_from("<H", body, pos)[0]
+        if length < 2 or pos + 2 + length > n:
+            break
+        kind = struct.unpack_from("<H", body, pos + 2)[0]
+        if kind == S_PUB32 and length > 10:
+            off, seg = struct.unpack_from("<IH", body, pos + 8)
+            end = body.find(b"\0", pos + 14)
+            if end > 0 and 1 <= seg <= len(secs):
+                name = body[pos + 14:end].decode("utf-8", "replace")
+                yield name, secs[seg - 1][1] + off
+        pos += 2 + length
+
+
+# ---------------------------------------------------------------------------
+# Symbols we need. (macro name, exact decorated name, comment)
+# ---------------------------------------------------------------------------
+WANTED = [
+    # --- ImGui render path ------------------------------------------------
+    ("RVA_ImGui_NewFrame", "?NewFrame@ImGui@@YAXXZ", "start of frame (SN2LAN hooks this)"),
+    ("RVA_ImGui_Render", "?Render@ImGui@@YAXXZ", "hook point: draw before this runs"),
+    ("RVA_ImGui_GetForegroundDrawList",
+     "?GetForegroundDrawList@ImGui@@YAPEAUImDrawList@@XZ", "canvas we paint on"),
+    ("RVA_ImGui_GetIO", "?GetIO@ImGui@@YAAEAUImGuiIO@@XZ", "display size"),
+    ("RVA_ImDrawList_AddLine",
+     "?AddLine@ImDrawList@@QEAAXAEBUImVec2@@0IM@Z", None),
+    ("RVA_ImDrawList_AddCircle",
+     "?AddCircle@ImDrawList@@QEAAXAEBUImVec2@@MIHM@Z", None),
+    ("RVA_ImDrawList_AddCircleFilled",
+     "?AddCircleFilled@ImDrawList@@QEAAXAEBUImVec2@@MIH@Z", None),
+    ("RVA_ImDrawList_AddRect",
+     "?AddRect@ImDrawList@@QEAAXAEBUImVec2@@0IMHM@Z", None),
+    ("RVA_ImDrawList_AddRectFilled",
+     "?AddRectFilled@ImDrawList@@QEAAXAEBUImVec2@@0IMH@Z", None),
+    ("RVA_ImDrawList_AddTriangleFilled",
+     "?AddTriangleFilled@ImDrawList@@QEAAXAEBUImVec2@@00I@Z", None),
+    ("RVA_ImDrawList_AddPolyline",
+     "?AddPolyline@ImDrawList@@QEAAXPEBUImVec2@@HIHM@Z", None),
+    ("RVA_ImDrawList_AddConvexPolyFilled",
+     "?AddConvexPolyFilled@ImDrawList@@QEAAXPEBUImVec2@@HI@Z", "filled sector (fog of war wedge)"),
+    ("RVA_ImDrawList_AddText",
+     "?AddText@ImDrawList@@QEAAXAEBUImVec2@@IPEBD1@Z", None),
+    ("RVA_ImDrawList_PathArcTo",
+     "?PathArcTo@ImDrawList@@QEAAXAEBUImVec2@@MMMH@Z", None),
+
+    # --- game data --------------------------------------------------------
+    ("RVA_GEngine", "?GEngine@@3PEAVUEngine@@EA", "root of the object graph"),
+    ("RVA_GWorld", "?GWorld@@3VUWorldProxy@@A", "current world (UWorldProxy)"),
+    ("RVA_GUObjectArray", "?GUObjectArray@@3VFUObjectArray@@A", "all live UObjects"),
+    ("RVA_World_Tick", "?Tick@UWorld@@QEAAXW4ELevelTick@@M@Z", "SN2LAN hooks this - do not use"),
+    ("RVA_GameViewportClient_Tick", "?Tick@UGameViewportClient@@UEAAXM@Z",
+     "game-thread hook point for sampling player state"),
+    ("RVA_Engine_GetFirstLocalPlayerController",
+     "?GetFirstLocalPlayerController@UEngine@@QEAAPEAVAPlayerController@@PEBVUWorld@@@Z", None),
+    ("RVA_PlayerController_GetLocalPlayer",
+     "?GetLocalPlayer@APlayerController@@QEBAPEAVULocalPlayer@@XZ", None),
+    ("RVA_GameplayStatics_GetPlayerPawn",
+     "?GetPlayerPawn@UGameplayStatics@@SAPEAVAPawn@@PEBVUObject@@H@Z", None),
+    ("RVA_GameplayStatics_GetPlayerCharacter",
+     "?GetPlayerCharacter@UGameplayStatics@@SAPEAVACharacter@@PEBVUObject@@H@Z", None),
+    ("RVA_GameplayStatics_GetAllActorsOfClass",
+     "?GetAllActorsOfClass@UGameplayStatics@@SAXPEBVUObject@@V?$TSubclassOf@VAActor@@@@AEAV?$TArray@PEAVAActor@@V?$TSizedDefaultAllocator@$0CA@@@@@@Z", None),
+    ("RVA_Actor_GetActorLocation",
+     "?GetActorLocation@AActor@@QEBA?AU?$TVector@N@Math@UE@@XZ", None),
+    ("RVA_Actor_GetActorForwardVector",
+     "?GetActorForwardVector@AActor@@QEBA?AU?$TVector@N@Math@UE@@XZ", None),
+    ("RVA_Actor_StaticClass", "?StaticClass@AActor@@SAPEAVUClass@@XZ", None),
+    ("RVA_UObject_GetWorld", "?GetWorld@UObject@@UEBAPEAVUWorld@@XZ", None),
+    ("RVA_World_LineTraceSingleByChannel",
+     "?LineTraceSingleByChannel@UWorld@@QEBA_NAEAUFHitResult@@AEBU?$TVector@N@Math@UE@@1W4ECollisionChannel@@AEBUFCollisionQueryParams@@AEBUFCollisionResponseParams@@@Z", None),
+    ("RVA_Canvas_Project",
+     "?Project@UCanvas@@QEBA?AU?$TVector@N@Math@UE@@U234@_N@Z", None),
+    ("RVA_GameplayStatics_ProjectWorldToScreen",
+     "?ProjectWorldToScreen@UGameplayStatics@@SA_NPEBVAPlayerController@@AEBU?$TVector@N@Math@UE@@AEAU?$TVector2@N@45@_N@Z", None),
+    ("RVA_UWEImGuiWindowManager_Tick",
+     "?Tick@UUWEImGuiWindowManager@@UEAAXM@Z", "proves game-side ImGui is live"),
+]
+
+
+def main():
+    if not os.path.exists(PDB):
+        print("PDB not found: %s" % PDB, file=sys.stderr)
+        return 1
+    msf = Msf(PDB)
+    secs = read_pe_sections(EXE)
+    print("scanning public symbols...")
+    found = {}
+    total = 0
+    for name, rva in iter_public_symbols(msf, secs):
+        total += 1
+        if name in found:
+            continue
+        for macro, decorated, _ in WANTED:
+            if decorated == name:
+                found[macro] = rva
+                break
+    print("scanned %d public symbols, matched %d / %d required"
+          % (total, len(found), len(WANTED)))
+
+    missing = [m for m, d, _ in WANTED if m not in found]
+    if missing:
+        print("\nMISSING SYMBOLS:", file=sys.stderr)
+        for m in missing:
+            print("  %s" % m, file=sys.stderr)
+        return 2
+
+    lines = [
+        "// offsets.h - GENERATED FILE, DO NOT EDIT.",
+        "//",
+        "// Produced by tools/gen_offsets.py from the PDB that ships with the game.",
+        "// Source: Subnautica2-Win64-Test.pdb (Steam \"experimental\" branch).",
+        "//",
+        "// To regenerate after a game update:",
+        "//     python tools/gen_offsets.py",
+        "//",
+        "// Every entry is an image-base-relative address (RVA). Add the module",
+        "// base from GetModuleHandleW(nullptr) to get an absolute pointer.",
+        "#pragma once",
+        "",
+        "#include <cstdint>",
+        "",
+        "namespace sn2mm::rva {",
+        "",
+    ]
+    group = None
+    for macro, decorated, comment in WANTED:
+        if comment in ("hook point: draw after this returns", "canvas we paint on", "display size"):
+            if group != "imgui":
+                lines.append("// --- ImGui ---------------------------------------------------------")
+                group = "imgui"
+        elif comment in ("root of the object graph", "all live UObjects", "current world (UWorldProxy)",
+                         "hook point: captures the world pointer"):
+            if group != "game":
+                lines.append("")
+                lines.append("// --- game ----------------------------------------------------------")
+                group = "game"
+        elif comment == "proves game-side ImGui is live":
+            if group != "uwe":
+                lines.append("")
+                lines.append("// --- UWE game classes ----------------------------------------------")
+                group = "uwe"
+        if comment:
+            lines.append("// %s" % comment)
+        lines.append("constexpr uintptr_t %s = 0x%08X;" % (macro, found[macro]))
+    lines.append("")
+    lines.append("}  // namespace sn2mm::rva")
+    lines.append("")
+
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    with open(OUT, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines))
+    print("wrote %s" % OUT)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
