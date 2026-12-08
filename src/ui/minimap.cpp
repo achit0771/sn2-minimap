@@ -103,15 +103,24 @@ void drawNorthMarker(Painter& p, const Layout& l, const PlayerState& player, con
 }
 
 void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const Config& cfg) {
+    // The readout sits above the disc rather than below it: the disc is anchored
+    // to the bottom edge, so anything drawn underneath lands off-screen on tall
+    // aspect ratios.
+    const float size = p.baseTextSize() + cfg.readoutSizeDelta;
+    const float lineHeight = size + 4.0f;
+    const float x = l.cx - l.radius;
+    float y = l.cy - l.radius - 6.0f - lineHeight;
+
     char buffer[128];
+    if (cfg.showDepth) {
+        std::snprintf(buffer, sizeof(buffer), "DEPTH %.0f m", player.depth);
+        p.textSized(x, y, cfg.colText, buffer, size);
+        y -= lineHeight;
+    }
     if (cfg.showCoordinates) {
         std::snprintf(buffer, sizeof(buffer), "X %.0f  Z %.0f", player.location.X / 100.0,
                       player.location.Z / 100.0);
-        p.text(l.cx - l.radius, l.cy + l.radius + 6.0f, cfg.colText, buffer);
-    }
-    if (cfg.showDepth) {
-        std::snprintf(buffer, sizeof(buffer), "DEPTH %.0f m", player.depth);
-        p.text(l.cx - l.radius, l.cy + l.radius + 20.0f, cfg.colText, buffer);
+        p.textSized(x, y, cfg.colText, buffer, size);
     }
 }
 

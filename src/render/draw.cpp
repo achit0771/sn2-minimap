@@ -9,6 +9,12 @@ namespace sn2mm {
 
 namespace {
 
+// Byte offsets into ImDrawList / ImDrawListSharedData, read off the shipped
+// binary's ImGui. They are stable for this ImGui version and only ever used to
+// borrow the font size for a single AddText call.
+constexpr std::ptrdiff_t kDrawListSharedDataOffset = 0x38;
+constexpr std::ptrdiff_t kSharedDataFontSizeOffset = 0x20;
+
 template <typename T>
 T resolve(uintptr_t base, uintptr_t rva, const char* name) {
     T fn = reinterpret_cast<T>(base + rva);
@@ -64,6 +70,21 @@ void Painter::beginFrame() {
         if (io != nullptr && io->DisplaySize.x > 1.0f && io->DisplaySize.y > 1.0f) {
             width_ = io->DisplaySize.x;
             height_ = io->DisplaySize.y;
+        }
+    }
+
+    // Record the size AddText would use on its own, so the UI can express text
+    // sizes as multiples of the game's font rather than hardcoded pixels that
+    // break when the player changes UI scale.
+    if (drawList_ != nullptr) {
+        auto* shared =
+            *reinterpret_cast<float**>(static_cast<char*>(drawList_) + kDrawListSharedDataOffset);
+        if (shared != nullptr) {
+            const float size = *reinterpret_cast<float*>(
+                reinterpret_cast<char*>(shared) + kSharedDataFontSizeOffset);
+            if (size > 1.0f && size < 512.0f) {
+                baseTextSize_ = size;
+            }
         }
     }
 }
@@ -131,6 +152,36 @@ void Painter::text(float x, float y, ImU32 col, const char* text) {
         return;
     }
     addText_(drawList_, ImVec2{x, y}, col, text, nullptr);
+}
+
+void Painter::textSized(float x, float y, ImU32 col, const char* text, float size) {
+    if (drawList_ == nullptr || addText_ == nullptr || text == nullptr) {
+        return;
+    }
+    if (size <= 0.0f) {
+        addText_(drawList_, ImVec2{x, y}, col, text, nullptr);
+        return;
+    }
+
+    // ImDrawList::AddText takes no size argument: it reads the size from
+    // drawList->SharedData->FontSize (verified in the shipped binary at
+    // 0x05FDB7B0 -> `mov 0x38(%rcx),%r10 ; movss 0x20(%r10),%xmm2`). The only
+    // other way to pick a size is PushFont(ImFont*, size), which needs an
+    // ImFont* we do not have and mutates ImGui's font stack, which the game
+    // itself owns. Borrowing the field for the length of one call is the least
+    // invasive option, and restoring it immediately keeps the game's own UI at
+    // its normal size.
+    auto* shared = *reinterpret_cast<float**>(static_cast<char*>(drawList_) + kDrawListSharedDataOffset);
+    if (shared == nullptr) {
+        addText_(drawList_, ImVec2{x, y}, col, text, nullptr);
+        return;
+    }
+    float* fontSizeField =
+        reinterpret_cast<float*>(reinterpret_cast<char*>(shared) + kSharedDataFontSizeOffset);
+    const float previous = *fontSizeField;
+    *fontSizeField = size;
+    addText_(drawList_, ImVec2{x, y}, col, text, nullptr);
+    *fontSizeField = previous;
 }
 
 void Painter::arc(float cx, float cy, float radius, float a0, float a1, ImU32 col,

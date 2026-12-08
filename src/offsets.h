@@ -53,6 +53,8 @@ constexpr uintptr_t RVA_GameplayStatics_GetPlayerCharacter = 0x046D78F0;
 constexpr uintptr_t RVA_GameplayStatics_GetAllActorsOfClass = 0x046D43D0;
 constexpr uintptr_t RVA_Actor_GetActorLocation = 0x041A2A20;
 constexpr uintptr_t RVA_Actor_GetActorForwardVector = 0x066F72B0;
+// eye position; fallback when the actor has no root component
+constexpr uintptr_t RVA_Pawn_GetPawnViewLocation = 0x04A69D50;
 constexpr uintptr_t RVA_Actor_StaticClass = 0x039799C0;
 constexpr uintptr_t RVA_UObject_GetWorld = 0x017B3F60;
 constexpr uintptr_t RVA_World_LineTraceSingleByChannel = 0x04431860;

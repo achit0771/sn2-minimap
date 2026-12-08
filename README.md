@@ -9,7 +9,9 @@ Subnautica 2 的小地图模组。当前版本是一个可运行的骨架：屏�
 - 左下角一个半透明圆盘，带边框、网格、两道距离环
 - 中心三角箭头 = 玩家位置与朝向（玩家永远在中心，永远朝上）
 - 圆盘边缘的 `N` 标记 = 正北方向，随玩家转向绕圈
-- 盘下两行读数：`X / Z` 坐标（米）与 `DEPTH` 深度（米）
+- 盘上两行读数：`X / Z` 坐标（米）与 `DEPTH` 深度（米），比游戏字号大 3 像素
+
+读数是画在圆盘**上方**的：圆盘贴着屏幕底边，画在下方会被裁掉。
 
 还没有：地形、地标、信标、迷雾、大地图。这些是后续里程碑，见 [PLAN.md](PLAN.md)。
 
@@ -18,8 +20,10 @@ Subnautica 2 的小地图模组。当前版本是一个可运行的骨架：屏�
 不用 UE4SS，也不用 Lua。就是三个步骤：
 
 1. **DLL 代理**。游戏从 `tbs.dll` 导入一个函数（`Tbsi_GetDeviceInfo`）。把一个同名 DLL 放在游戏 exe 旁边，Windows 会先加载它。我们的 `DllMain` 因此获得执行权。
-2. **MinHook 挂钩**。挂两个函数：`UWorld::Tick`（游戏线程，拿到世界指针）和 `ImGui::NewFrame`（每帧一次，画完再往下走）。
+2. **MinHook 挂钩**。挂两个函数：`UGameViewportClient::Tick`（游戏线程，读玩家状态）和 `ImGui::Render`（渲染前画完再往下走）。
 3. **用游戏自己的 ImGui 画**。游戏界面本来就是 ImGui，`GetForegroundDrawList()` 直接给我们一块画布。
+
+两个 hook 点是刻意选的：SN2LAN 占着 `UWorld::Tick` 和 `ImGui::NewFrame`，而 MinHook 不支持链式挂钩 —— 后装的会覆盖先装的，先装的 detour 变成孤儿静默失效。所以我们避开这两个点，并且装之前先检查入口首字节是不是 `E9`，是就拒绝安装。
 
 所有函数地址都从**游戏随包发布的 PDB** 里查出来，写进 `src/offsets.h`。不扫内存特征码。
 
@@ -122,6 +126,8 @@ tools/
   gen_offsets.py     PDB -> offsets.h
   pdb_symbols.py     纯 stdlib 的 PDB 读取器
   pdb_find.py        按修饰名查符号
+  pdb_multi.py       一次扫描批量搜多个片段
+  rva_sym.py         反查地址属于哪个符号
   dump_prologue.py   导出 hook 点前导码
   smoke_test.cpp     离线加载测试
 ```
@@ -129,8 +135,9 @@ tools/
 ## 已知限制
 
 - **坐标轴映射未标定**。代码假设 Z 轴向上、深度 = `-Z`。需要进游戏对着已知地标核对，日志里每 2 秒会打印一行 `player raw: X=.. Y=.. Z=..` 供比对。这是 PLAN.md 里唯一还挂着"推测"的地方。
+- **`AActor::GetActorLocation` 可能返回全零**。它在 actor 没有根组件时会走一条早退分支，直接返回常量 `(0,0,0)`（`GetActorForwardVector` 同样返回 `(1,0,0)`）。代码检测到全零就改调 `APawn::GetPawnViewLocation` 取视点位置，并写一行警告带上根组件指针，方便判断是不是 pawn 本身不对。
 - **只支持这一个构建**。别的版本会在前导码校验处拒绝启动，不会崩。
-- **和 SN2LAN 不冲突**。它占 `dwmapi.dll`，我们用 `tbs.dll`，互不干扰。
+- **和 SN2LAN 不冲突**。它占 `dwmapi.dll`，我们用 `tbs.dll`，互不干扰；hook 点也已避开。
 
 ## 许可
 

@@ -9,6 +9,12 @@ namespace sn2mm {
 
 namespace {
 
+// AActor::RootComponent sits at 0x1c0 in this build, read straight off the
+// disassembly of GetActorLocation (`mov 0x1c0(%rcx),%rax`). We only use it for
+// a diagnostic, never to compute a position, so a future shift costs us a
+// misleading log line rather than wrong geometry.
+constexpr std::ptrdiff_t kActorRootComponentOffset = 0x1c0;
+
 // UEngine is a UObject, so a global GEngine is a UEngine**. Dereferencing it
 // gives the live engine instance; it is null before the engine boots.
 void* readGlobalObject(uintptr_t base, uintptr_t rva) {
@@ -34,6 +40,8 @@ bool GameReader::init(uintptr_t moduleBase) {
         moduleBase + rva::RVA_Actor_GetActorLocation);
     getActorForwardVector_ = reinterpret_cast<FnGetActorForwardVector>(
         moduleBase + rva::RVA_Actor_GetActorForwardVector);
+    getPawnViewLocation_ =
+        reinterpret_cast<FnGetPawnViewLocation>(moduleBase + rva::RVA_Pawn_GetPawnViewLocation);
     getWorld_ = reinterpret_cast<FnGetWorld>(moduleBase + rva::RVA_UObject_GetWorld);
 
     return getFirstLocalPlayerController_ != nullptr && getPlayerPawn_ != nullptr &&
@@ -99,6 +107,33 @@ void GameReader::refresh() {
     FVector forward;
     getActorLocation_(pawn_, &location);
     getActorForwardVector_(pawn_, &forward);
+
+    // AActor::GetActorLocation returns (0,0,0) when the actor has no root
+    // component - the shipped binary takes an early-out to a zero constant in
+    // that case (0x041A2A20: `mov 0x1c0(%rcx),%rax ; test %rax,%rax ; je
+    // <zero-constant>`), and GetActorForwardVector likewise falls back to
+    // (1,0,0). A real world position is never exactly the origin, so a zero
+    // vector here means the fast path did not apply and we need the eye
+    // position instead. Snapping to the origin instead would silently put the
+    // player at 0,0 on the map.
+    const bool locationMissing = location.X == 0.0 && location.Y == 0.0 && location.Z == 0.0;
+    if (locationMissing && getPawnViewLocation_ != nullptr) {
+        getPawnViewLocation_(pawn_, &location);
+    }
+
+    // The root component pointer is what GetActorLocation dereferences; logging
+    // it once makes a "pawn is not a real actor" failure obvious in the log
+    // instead of looking like a coordinate bug.
+    static const void* loggedRoot = nullptr;
+    if (locationMissing) {
+        const void* root =
+            *reinterpret_cast<void* const*>(static_cast<const char*>(pawn) + kActorRootComponentOffset);
+        if (root != loggedRoot) {
+            loggedRoot = root;
+            SN2MM_WARN("pawn %p has no usable location (root component %p); using view location",
+                       pawn, root);
+        }
+    }
 
     snapshot_.location = location;
     snapshot_.forward = forward;

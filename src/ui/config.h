@@ -24,6 +24,12 @@ struct Config {
     bool showCoordinates = true;
     bool showDepth = true;
 
+    // --- text -----------------------------------------------------------
+    // Pixels added to the game's own font size for the coordinate readout.
+    // Expressed as a delta rather than an absolute size so it stays legible if
+    // the player changes the game's UI scale.
+    float readoutSizeDelta = 3.0f;
+
     // --- colours (0xAABBGGRR, as ImGui expects) --------------------------
     uint32_t colBackground = 0xD0100A08;
     uint32_t colBorder = 0xFFB0A090;

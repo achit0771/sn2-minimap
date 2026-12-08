@@ -65,12 +65,14 @@ private:
     // actor's vtable instead of the output buffer.
     using FnGetActorLocation = void (*)(const void* self, FVector* out);
     using FnGetActorForwardVector = void (*)(const void* self, FVector* out);
+    using FnGetPawnViewLocation = void (*)(const void* self, FVector* out);
     using FnGetWorld = void* (*)(const void* object);
 
     FnGetFirstLocalPlayerController getFirstLocalPlayerController_ = nullptr;
     FnGetPlayerPawn getPlayerPawn_ = nullptr;
     FnGetActorLocation getActorLocation_ = nullptr;
     FnGetActorForwardVector getActorForwardVector_ = nullptr;
+    FnGetPawnViewLocation getPawnViewLocation_ = nullptr;
     FnGetWorld getWorld_ = nullptr;
 
     void* engine_ = nullptr;

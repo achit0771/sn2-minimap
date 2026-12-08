@@ -40,6 +40,14 @@ public:
     void convexFilled(const ImVec2* pts, int count, ImU32 col);
     void text(float x, float y, ImU32 col, const char* text);
 
+    // Text at an explicit pixel size. ImDrawList::AddText has no size argument -
+    // it always uses the draw list's current font size - so this borrows that
+    // field for the duration of the call and puts it straight back.
+    void textSized(float x, float y, ImU32 col, const char* text, float size);
+
+    // The size AddText would use on its own, refreshed every frame.
+    float baseTextSize() const { return baseTextSize_; }
+
     // Ring-shaped sector, used for the view cone. Angles in radians.
     void arc(float cx, float cy, float radius, float a0, float a1, ImU32 col,
              float thickness = 1.0f, int segments = 48);
@@ -48,6 +56,9 @@ private:
     void* drawList_ = nullptr;
     float width_ = 1920.0f;
     float height_ = 1080.0f;
+    // Font size the game's own draw list is set to. Read back every frame in
+    // beginFrame(); textSized() uses it as the reference for scaling.
+    float baseTextSize_ = 13.0f;
 
     FnGetForegroundDrawList getForegroundDrawList_ = nullptr;
     FnGetIO getIO_ = nullptr;
