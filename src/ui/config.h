@@ -24,12 +24,6 @@ struct Config {
     bool showCoordinates = true;
     bool showDepth = true;
 
-    // Which direction on the map plane points north. UE gives us a coordinate
-    // system but not a compass, so this is a one-time calibration: stand at a
-    // landmark, see which rim the N lands on, flip if it is wrong. False means
-    // north is +Y.
-    bool northIsNegativeY = false;
-
     // --- text -----------------------------------------------------------
     // Size of the coordinate readout as a multiple of the game's own font.
     // Relative rather than absolute pixels so it stays proportionate if the

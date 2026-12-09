@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "ui/config.h"
+#include "ui/geom.h"
 
 namespace sn2mm {
 
@@ -26,25 +27,6 @@ Layout layoutFor(const Painter& painter, const Config& cfg) {
     (void)painter;  // anchored to the corner, so the screen size no longer matters
     const float r = cfg.size * 0.5f;
     return Layout{r + cfg.margin, r + cfg.margin, r};
-}
-
-// World-space offset -> disc-space offset, rotated so the player always faces
-// up. "Forward" is -Y on screen, which is what players expect from a minimap.
-//
-// The map plane is world XY, not XZ. UE keeps Z as the vertical axis, and the
-// game's own telemetry confirms it: diving takes Z from 2.4 to -13.8 while the
-// forward vector's Z component stays 0.00. Feeding Z into a horizontal axis
-// makes the disc swing wildly as the player changes depth.
-void worldToDisc(double dx, double dy, double heading, double scale, float* outX, float* outY) {
-    // Rotate the world vector into player space.
-    const double c = std::cos(-heading);
-    const double s = std::sin(-heading);
-    const double px = dx * c - dy * s;
-    const double py = dx * s + dy * c;
-    // +X (world east when facing north) maps to screen +X; +Y maps to screen
-    // -Y so that "ahead" points up.
-    *outX = static_cast<float>(px * scale);
-    *outY = static_cast<float>(-py * scale);
 }
 
 void drawBackdrop(Painter& p, const Layout& l, const Config& cfg) {
@@ -88,12 +70,13 @@ void drawNorthMarker(Painter& p, const Layout& l, const PlayerState& player, con
     if (!cfg.showNorthMarker) {
         return;
     }
-    // The map plane is XY, so north is a direction in that plane. Which sign of
-    // Y is north is not something the engine tells us through the symbols we
-    // use, so it comes from the config and is settled by walking to a known
-    // landmark once. Flipping this value flips the marker to the other rim.
+    // The map plane is XY, so north is a direction in that plane. The engine
+    // exposes no compass, so this was measured instead of assumed: walking a
+    // straight 104.6 m line on compass 0 moved the player to -Y (within 0.3
+    // degrees), and the same run on compass 90 moved them to +X. North is -Y.
+    // That is now settled, so there is no config flag to get wrong.
     const double northX = 0.0;
-    const double northY = cfg.northIsNegativeY ? -1.0 : 1.0;
+    const double northY = -1.0;
     float ox = 0.0f;
     float oy = 0.0f;
     worldToDisc(northX, northY, player.heading, l.radius, &ox, &oy);

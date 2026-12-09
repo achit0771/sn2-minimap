@@ -37,3 +37,9 @@ desktop.ini
 # --- measurement crops ---
 # Enlarged regions saved by tools/measure_north.py for eyeballing.
 tools/crop_*.png
+
+# --- calibration stills ---
+# Saved by tools/snap_calib.py and tools/measure_north.py; pure measurement
+# artefacts, reproducible by re-running the tools.
+tools/calib_*.png
+tools/look_*.png

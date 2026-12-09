@@ -68,3 +68,13 @@ add_executable(smoke_test tools/smoke_test.cpp)
 target_compile_definitions(smoke_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
 target_link_options(smoke_test PRIVATE -static -static-libgcc -static-libstdc++)
 add_dependencies(smoke_test sn2minimap)
+
+# --- geometry test ---------------------------------------------------------
+# Header-only and dependency-free, so the disc-space math can be checked
+# without the game running. It exists because that math was wrong once in a way
+# a screenshot could not reveal: see NOTES.md.
+enable_testing()
+add_executable(test_geom tools/test_geom.cpp)
+target_include_directories(test_geom PRIVATE src)
+target_link_options(test_geom PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME geom COMMAND test_geom)

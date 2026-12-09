@@ -156,7 +156,7 @@ python tools/push_via_api.py achit0771/sn2-minimap <commit>
 
 ## 已知限制
 
-- **北方朝向待标定**。地图平面已确认是 XY，但 Y 轴哪头是北，引擎不会告诉我们。`Config::northIsNegativeY` 是个开关，进游戏走到一个已知地标看一眼 `N` 落在哪边，错了就把这个值翻过来。这是 PLAN.md 里唯一还挂着"推测"的地方。
+- **北向已实测确认是 `-Y`**（不再是推测）。方法是朝游戏罗盘 `0°` 直线游 104.6 m，位移落在 `-Y` 上，偏差 0.3°；再朝罗盘 `90°` 游一次，位移落在 `+X` 上。`tools/calibrate_north_auto.py` 可复跑这条验证。
 - **`AActor::GetActorLocation` 可能返回全零**。它在 actor 没有根组件时会走一条早退分支，直接返回常量 `(0,0,0)`（`GetActorForwardVector` 同样返回 `(1,0,0)`）。代码检测到全零就改调 `APawn::GetPawnViewLocation` 取视点位置，并写一行警告带上根组件指针，方便判断是不是 pawn 本身不对。
 - **只支持这一个构建**。别的版本会在前导码校验处拒绝启动，不会崩。
 - **和 SN2LAN 不冲突**。它占 `dwmapi.dll`，我们用 `tbs.dll`，互不干扰；hook 点也已避开。
