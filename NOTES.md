@@ -437,14 +437,28 @@ markers published: 56 / 96
    载具类名是猜的（`tadpole`/`trident`/`submersible`/`vehicle`），当前世界 0 个实例，
    造一艘才知道对不对。救生舱同理（`BP_StaticLifepod_Surface_C`，未实测）。
 
-6. **插件化改造（进行中）** —— 已从 `tbs.dll` 代理迁到 SN2Loader 插件：
+6. **插件化改造** —— 已从 `tbs.dll` 代理迁到 SN2Loader 插件，**实机验证通过**：
    - `build/sn2-minimap.dll`（374272 B）+ 仓库根 `mod.json`
    - 部署目标改为 `mods/sn2-minimap/`（`tools/deploy.py`，双击 `deploy.bat` 亦可）
    - `tbs.dll` 代理、自带 MinHook、`smoke_test` 全部移除
-   - **待验证**：重启游戏后 `logs\loader.log` 应出现插件加载记录，
-     `mods/sn2-minimap/sn2minimap.log` 应出现 `plugin ready`
+   - 验证结果（PID 31164，21:59:57 启动）：
+
+     ```
+     [loader] plugin scan complete: 2 loaded, 0 failed, 0 rejected
+     [loader] loader ready: 2 plugin(s), 17 command(s)
+     [sn2-minimap] hooked UGameViewportClient::Tick at 00007ff66e667a50
+     [sn2-minimap] plugin ready: disc + markers + readout active
+     [loader] marker scan #480: 59 shown, 59 in range within 400 m
+              (actors=19820 rawBeacons=99 basePieces=459 bases=8 rawVehicles=7 vehicles=1 classes=358)
+     [loader] player raw: X=-3371.8 Y=4333.5 Z=2.3 (m) fwd=(0.81 -0.59 0.00) heading=-36.1 deg
+     ```
+
+     标记数与旧代理版完全一致（59/99/459/8/7/1），说明搬迁没有改变行为。
    - 上一轮踩过的坑：`dwmapi.dll` 和 `mods/` 都落在游戏启动**之后**，
      加载器一次都没跑起来 —— 部署完必须确认游戏是重新启动的，不是旧进程
+   - 遗留：主菜单阶段 `pawn ... has no usable location` → 坐标全零、`rawBeacons=0`。
+     这是主菜单场景（`actors≈436 classes≈59`）的正常表现，进存档后立刻转真实值；
+     以后看到「进游戏没标记」先确认 `actors` 是四位数而不是四百。
 
 7. 之后是地形（PLAN.md §4.3 的 T1 方案：读 `LandscapeComponent` 高度图）。
 
