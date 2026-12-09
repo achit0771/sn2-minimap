@@ -129,11 +129,30 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
 
     char buffer[128];
 
+    // Lines are stacked from the bottom of the disc down. Counting them as they
+    // are drawn, rather than adding up the same conditionals again to place the
+    // next one, is what keeps the gaps right when a line is turned off.
+    int line = 0;
+    const auto lineY = [&]() { return l.cy + l.radius + cfg.readoutGap + lineHeight * line; };
+    const auto drawLine = [&](const char* text) {
+        const float w = p.textWidth(text) * scale;
+        p.textSizedBold(centredX(p, l, cfg, w), lineY(), cfg.colText, text, size);
+        ++line;
+    };
+
     if (cfg.showDepth) {
         std::snprintf(buffer, sizeof(buffer), "DEPTH %.0f m", player.depth);
-        const float w = p.textWidth(buffer) * scale;
-        p.textSizedBold(centredX(p, l, cfg, w), l.cy + l.radius + cfg.readoutGap, cfg.colText,
-                        buffer, size);
+        drawLine(buffer);
+    }
+    if (cfg.showHeading) {
+        // The bearing is what a player acts on; the raw axes below are only
+        // there to be checked against the game's own readout. Round to whole
+        // degrees *before* formatting, so a 359.7 degree heading prints as 000
+        // and not as "360" with a dropped sector name.
+        const int bearing = compassBearingInt(player.heading);
+        std::snprintf(buffer, sizeof(buffer), "HDG %03d %s", bearing,
+                      compassPoint(static_cast<double>(bearing)));
+        drawLine(buffer);
     }
     if (cfg.showCoordinates) {
         // Print all three engine axes rather than guessing which pair the game
@@ -141,10 +160,7 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
         // in-game readout without translating axis names in your head.
         std::snprintf(buffer, sizeof(buffer), "X %.0f  Y %.0f  Z %.0f", player.location.X / 100.0,
                       player.location.Y / 100.0, player.location.Z / 100.0);
-        const float y = l.cy + l.radius + cfg.readoutGap +
-                        (cfg.showDepth ? lineHeight : 0.0f);
-        const float w = p.textWidth(buffer) * scale;
-        p.textSizedBold(centredX(p, l, cfg, w), y, cfg.colText, buffer, size);
+        drawLine(buffer);
     }
 }
 

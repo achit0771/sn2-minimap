@@ -9,6 +9,7 @@
 // screen +X.
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #include "ui/geom.h"
 
@@ -36,6 +37,15 @@ double bearingOf(float x, float y) {
 // Compass heading (degrees, 0 = north) -> internal heading in radians.
 double headingForCompass(double compassDeg) {
     return (compassDeg - 90.0) * kPi / 180.0;
+}
+
+void checkPoint(const char* what, double bearing, const char* want) {
+    const char* got = sn2mm::compassPoint(bearing);
+    if (std::strcmp(got, want) == 0) {
+        return;
+    }
+    std::printf("FAIL %-46s got %-4s want %-4s (bearing %.2f)\n", what, got, want, bearing);
+    ++g_failures;
 }
 
 void expectNorthAt(const char* what, double compassDeg, double wantBearingDeg) {
@@ -93,6 +103,59 @@ int main() {
         sn2mm::worldToDisc(0.0, -50.0, headingForCompass(0.0), 2.0, &x, &y);
         const double len = std::sqrt(static_cast<double>(x) * x + static_cast<double>(y) * y);
         checkNear("rim distance honours scale", len, 100.0, 1e-3);
+    }
+
+    // --- the compass readout ----------------------------------------------
+    // headingForCompass() is the inverse of compassDegrees(); chaining them must
+    // be the identity for every compass direction, not just the four cardinals.
+    // A quarter-turn slip here would print a bearing that is 90 degrees off
+    // while the disc still looked right, which is the same failure shape as the
+    // transpose bug.
+    for (int deg = 0; deg < 360; deg += 1) {
+        const double got = sn2mm::compassDegrees(headingForCompass(deg));
+        checkNear("bearing round-trips", got, deg, 1e-6);
+    }
+    checkNear("heading 0 is east", sn2mm::compassDegrees(0.0), 90.0, 1e-9);
+    checkNear("heading -pi/2 is north", sn2mm::compassDegrees(-kPi / 2.0), 0.0, 1e-9);
+    checkNear("bearing wraps below zero", sn2mm::compassDegrees(-kPi), 270.0, 1e-9);
+    checkNear("bearing wraps above 360", sn2mm::compassDegrees(3.0 * kPi / 2.0), 0.0, 1e-9);
+
+    // 16-point names: each sector centred on its own label, and 360 must wrap to
+    // N rather than falling off the end of the table.
+    checkPoint("point N", 0.0, "N");
+    checkPoint("point NE", 45.0, "NE");
+    checkPoint("point E", 90.0, "E");
+    checkPoint("point SSW", 202.5, "SSW");
+    checkPoint("point NW", 315.0, "NW");
+    checkPoint("point 360 wraps to N", 360.0, "N");
+    checkPoint("point -90 wraps to W", -90.0, "W");
+    checkPoint("point 39 deg", 39.0, "NE");
+
+    // The readout prints an integer bearing. 359.7 must come out as 0 (which the
+    // format widens to "000"), not as 360 - the wrap has to happen after
+    // rounding, or north reads as a 360th degree no compass has.
+    checkNear("bearing int rounds 0.4 down",
+              sn2mm::compassBearingInt(headingForCompass(0.4)), 0.0, 0.0);
+    checkNear("bearing int rounds 0.6 up", sn2mm::compassBearingInt(headingForCompass(0.6)), 1.0,
+              0.0);
+    checkNear("bearing int of due east", sn2mm::compassBearingInt(headingForCompass(90.0)), 90.0,
+              0.0);
+    checkNear("bearing int wraps 359.6 to 0",
+              sn2mm::compassBearingInt(headingForCompass(359.6)), 0.0, 0.0);
+    checkNear("bearing int keeps 359.4 as 359",
+              sn2mm::compassBearingInt(headingForCompass(359.4)), 359.0, 0.0);
+
+    // A real frame from the shipped build, so the convention is pinned against
+    // the game rather than against this file's own idea of north. The log line
+    // was `fwd=(0.87 -0.48 0.00) heading=-29.0 deg`, and the player was standing
+    // at the lifepod looking north-east: +X is east, -Y is north, so the bearing
+    // has to land in the low 60s, not the 20s or the 150s. A sign or quarter-turn
+    // error in compassDegrees() would show up here as a number in the wrong
+    // quadrant while the north marker on the disc still looked right.
+    {
+        const double h = std::atan2(-0.48, 0.87);
+        checkNear("logged frame: fwd (0.87 -0.48) is ENE", sn2mm::compassDegrees(h), 61.1, 0.2);
+        checkPoint("logged frame: fwd (0.87 -0.48)", sn2mm::compassDegrees(h), "ENE");
     }
 
     if (g_failures != 0) {

@@ -23,6 +23,12 @@ struct Config {
     bool showNorthMarker = true;
     bool showCoordinates = true;
     bool showDepth = true;
+    // Compass heading line. The three-axis coordinate row is debug information -
+    // it tells you where you are but nothing a player can act on. A bearing is
+    // the one number that answers "which way am I pointed", which is what you
+    // actually need when the game's own HUD compass is off-screen or you are
+    // swimming in the dark.
+    bool showHeading = true;
 
     // --- text -----------------------------------------------------------
     // Size of the coordinate readout as a multiple of the game's own font.

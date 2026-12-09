@@ -37,4 +37,41 @@ inline void worldToDisc(double dx, double dy, double heading, double scale, floa
     *outY = static_cast<float>(-ahead * scale);
 }
 
+// Internal heading (radians, atan2(forward.Y, forward.X)) -> compass bearing in
+// degrees, 0 = north, increasing clockwise. The two differ by a quarter turn
+// because north is world -Y, not +X: heading 0 points east, which is compass
+// 90. Written as a function rather than an expression in the drawing code so
+// the convention can be pinned by a test - the old disc transform was wrong for
+// exactly as long as its convention lived only in a comment.
+inline double compassDegrees(double heading) {
+    double deg = heading * (180.0 / 3.14159265358979323846) + 90.0;
+    deg = std::fmod(deg, 360.0);
+    if (deg < 0.0) {
+        deg += 360.0;
+    }
+    return deg;
+}
+
+// 16-point compass name for a bearing. "N", "NNE", "NE", ... Anything outside
+// 0..360 is wrapped first, so a caller cannot produce a bad index.
+inline const char* compassPoint(double bearingDeg) {
+    static const char* const kPoints[16] = {"N",  "NNE", "NE",  "ENE", "E",  "ESE", "SE",  "SSE",
+                                           "S",  "SSW", "SW",  "WSW", "W",  "WNW", "NW",  "NNW"};
+    double deg = std::fmod(bearingDeg, 360.0);
+    if (deg < 0.0) {
+        deg += 360.0;
+    }
+    // +0.5 then floor is round-half-up on the 22.5 degree sectors.
+    int index = static_cast<int>(deg / 22.5 + 0.5) % 16;
+    return kPoints[index];
+}
+
+// Bearing rounded to whole degrees and wrapped to [0, 360). Rounding before
+// wrapping matters: 359.7 degrees rounds to 360, which must print as 000, and a
+// naive "%03.0f" over the fractional bearing would print the non-normalised
+// "360" instead.
+inline int compassBearingInt(double heading) {
+    return static_cast<int>(compassDegrees(heading) + 0.5) % 360;
+}
+
 }  // namespace sn2mm
