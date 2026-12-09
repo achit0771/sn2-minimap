@@ -2,7 +2,13 @@
 
 Subnautica 2 的小地图模组。当前版本是一个可运行的骨架：屏幕左上角画一个圆盘，显示朝向、方位和坐标。
 
-支持 **experimental 分支 0.2.0.1-141370**（2026-11-27 构建）。
+支持 **experimental 分支 CL-142521**（2026-12-08 构建；`version.json` 里
+`build_server_label` 是 `335_TEST_RELEASE02DEV_CL-142521_B-138`，`config = Test`）。
+`src/offsets.h` 里的 RVA 是按这一版重新生成的，换构建要重跑 `tools/gen_offsets.py`。
+
+挂钩前的校验只比对入口的**操作码前缀**，不比 `lea r13,[rip+disp32]` 的位移 ——
+那个位移随镜像布局变化（141370 → 142521 就从 `0x07BF0D83` 变成 `0x07BF4D43`），
+按全宽比会误判成「不支持的构建」而拒绝加载。
 
 ## 它现在做什么
 
@@ -45,7 +51,13 @@ Subnautica 2 的小地图模组。当前版本是一个可运行的骨架：屏�
     tbs.dll            <- 放这里
 ```
 
-把 `build/tbs.dll` 复制进上面那个目录就行。启动游戏，左下角应该出现圆盘。
+把 `build/tbs.dll` 复制进上面那个目录就行。启动游戏，**左上角**应该出现圆盘。
+
+如果游戏还开着（哪怕只剩一个无窗口的残留进程），`tbs.dll` 会被占用、复制失败。先把旧文件改名再拷进去，别让 `copy` 报错后还以为部署成功了：
+
+```
+mv tbs.dll tbs.dll.old && cp build/tbs.dll tbs.dll
+```
 
 卸载：删掉 `tbs.dll`。
 
@@ -110,7 +122,11 @@ python tools/gen_offsets.py
 
 然后重新编译、重新部署。
 
-运行时还有一道防线：`hooksInstall()` 会先比对两个 hook 点的前导码字节。构建号对不上就直接拒绝挂钩并写日志 —— 因为 MinHook 挂错地址不会报错，只会把引擎冻住。
+运行时还有一道防线：`hooksInstall()` 会先比对两个 hook 点入口的**操作码前缀**。对不上就直接拒绝挂钩并写日志 —— 因为 MinHook 挂错地址不会报错，只会把引擎冻住。
+
+只比操作码，不比紧随其后的常量。`ImGui::Render`（实际是 `lea r13,[rip+disp32]` 那条）原先比了 13 字节，末尾 4 字节是位移；142521 只是重新排了一次镜像布局，位移从 `0x07BF0D83` 变成 `0x07BF4D43`，指令一条没变，却被判成「不支持的构建」。现在 `kRenderPrologue` 只保留 9 字节操作码，`Tick` 那 13 字节本来就不含位移，保持原样。
+
+拒绝时日志写的是 `offsets.h is stale - re-run tools/gen_offsets.py`，直接指向该做的动作。
 
 ## 代码结构
 
@@ -141,6 +157,10 @@ tools/
   watch_process.py   盯进程与日志，崩溃时定位到最后一行
   push_via_api.py    走 GitHub API 推提交（github.com:443 连不上时的替代）
   dump_prologue.py   导出 hook 点前导码
+  measure_north.py   量截图里的圆盘圆心与 N 标记方位（精确配色 + 连通域 + 圆拟合）
+  calibrate_north_auto.py  从日志里截取一段直线行走，复核北向 = -Y
+  table_error.py     各罗盘朝向下 N 应有的读数（旧变换 vs 新变换）
+  test_geom.cpp      圆盘变换的单测，挂在 ctest 的 geom 上
   smoke_test.cpp     离线加载测试
 ```
 
@@ -157,6 +177,7 @@ python tools/push_via_api.py achit0771/sn2-minimap <commit>
 ## 已知限制
 
 - **北向已实测确认是 `-Y`**（不再是推测）。方法是朝游戏罗盘 `0°` 直线游 104.6 m，位移落在 `-Y` 上，偏差 0.3°；再朝罗盘 `90°` 游一次，位移落在 `+X` 上。`tools/calibrate_north_auto.py` 可复跑这条验证。
+  像素侧也核过一遍：静止帧里玩家罗盘 `38.9°`，`tools/measure_north.py` 量出 N 在 `321.0°`，与「北 = -Y」的推算一致；旧代码（两轴互换 + 北 = +Y）会给出 `309.0°`，两者相差 12°，正好能被这个角度区分开。`measure_north.py <截图> <罗盘度>` 可直接复现。
 - **`AActor::GetActorLocation` 可能返回全零**。它在 actor 没有根组件时会走一条早退分支，直接返回常量 `(0,0,0)`（`GetActorForwardVector` 同样返回 `(1,0,0)`）。代码检测到全零就改调 `APawn::GetPawnViewLocation` 取视点位置，并写一行警告带上根组件指针，方便判断是不是 pawn 本身不对。
 - **只支持这一个构建**。别的版本会在前导码校验处拒绝启动，不会崩。
 - **和 SN2LAN 不冲突**。它占 `dwmapi.dll`，我们用 `tbs.dll`，互不干扰；hook 点也已避开。

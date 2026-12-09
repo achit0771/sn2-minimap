@@ -33,6 +33,12 @@
 ```
 → 构建 **0.2.0.1-141370**，`config = Test`（**不是 Shipping**）。
 
+> 2026-12-08 游戏自动更新到 **CL-142521**（`335_TEST_RELEASE02DEV_CL-142521_B-138`，
+> `config = Test`，branch 未变）。下面这条证据链的方法论仍然成立，只是
+> `changelist` / `build_server_label` 换成新的；`src/offsets.h` 已按新 PDB 重跑
+> `tools/gen_offsets.py` 重新生成，实测两个 hook 点都能挂上。踩到的坑记在
+> NOTES.md「实机复核」一节：前导码比对不能含 `lea` 的 disp32。
+
 **2. 游戏随包发布了完整调试符号**
 `Subnautica2\Binaries\Win64\Subnautica2-Win64-Test.pdb`，**2.15 GB**，被 `Manifest_DebugFiles_Win64.txt` 官方登记。
 解析结果（`tools/pdb_find.py`，纯 stdlib 实现，全量扫描 2 秒）：
@@ -182,7 +188,7 @@ Subnautica2/Binaries/Win64/
 
 ### 2.2 引擎版本与打包
 
-- EA 首发 **UE 5.6.1**，当前 experimental 构建为 `0.2.0.1-141370`（`config=Test`）。
+- EA 首发 **UE 5.6.1**，当前 experimental 构建为 `CL-142521`（`config=Test`）。
 - 资源类模组必须走 **Zen Loader / IoStore（.pak + .utoc + .ucas）**，工具链 [retoc](https://github.com/trumank/retoc/)。
 - **本模组不含任何游戏资源**，只有一个 DLL，不涉及打包 → 这是选 native DLL 的附带好处。
 
@@ -545,7 +551,7 @@ GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、左�
 | 项 | 值 |
 |---|---|
 | 游戏安装路径 | 由 `tools/gamepaths.py` 解析（`SN2_GAME_DIR` / `SN2_DIR` / Steam 库自动探测） |
-| 构建 | `0.2.0.1-141370`，`config=Test`，branch `//Project/SN2-Release-0.2-dev-UE` |
+| 构建 | `CL-142521`（2026-12-08 更新；`config=Test`，branch `//Project/SN2-Release-0.2-dev-UE`） |
 | 分支 | experimental（`appmanifest_1962700.acf` 中 `BetaKey = experimental`） |
 | 安装体积 | 19.57 GB / 369 文件 |
 | 主 exe | `Subnautica2\Binaries\Win64\Subnautica2-Win64-Test.exe`（240 MB） |

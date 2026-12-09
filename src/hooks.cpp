@@ -119,10 +119,20 @@ bool hooksInstall(uintptr_t moduleBase, Painter* painter, GameReader* reader) {
     // Every RVA came from one specific executable. Hooking a different build
     // does not fail loudly in MinHook - the addresses are still mapped - it
     // freezes the engine instead. So check the prologues first.
+    // Only the opcode prefix is compared, never the bytes that encode an
+    // address. kRenderPrologue used to be 13 bytes long and the last four were
+    // the displacement of `lea r13, [rip+X]` - a value that moves whenever the
+    // linker lays the image out slightly differently. Build 142521 shifted it
+    // from 0x07BF0D83 to 0x07BF4D43 while the instructions themselves did not
+    // change at all, so the full-width compare reported a false mismatch and
+    // the mod refused to load on a build it could have hooked fine.
     static constexpr unsigned char kTickPrologue[13] = {
         0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74};
-    static constexpr unsigned char kRenderPrologue[13] = {
-        0x41, 0x55, 0x48, 0x83, 0xEC, 0x50, 0x4C, 0x8B, 0x2D, 0x83, 0x0D, 0xBF, 0x07};
+    // 41 55                push r13
+    // 48 83 EC 50          sub  rsp, 0x50
+    // 4C 8B 2D             lea  r13, [rip+disp32]   <- disp32 deliberately excluded
+    static constexpr unsigned char kRenderPrologue[9] = {
+        0x41, 0x55, 0x48, 0x83, 0xEC, 0x50, 0x4C, 0x8B, 0x2D};
 
     const bool tickOk = prologueMatches(moduleBase, rva::RVA_GameViewportClient_Tick, kTickPrologue,
                                         sizeof(kTickPrologue));
@@ -131,7 +141,7 @@ bool hooksInstall(uintptr_t moduleBase, Painter* painter, GameReader* reader) {
 
     if (!tickOk || !renderOk) {
         SN2MM_ERROR("unsupported game build (UGameViewportClient::Tick %s, ImGui::Render %s); "
-                    "expected the 0.2.0.1-141370 experimental executable - mod stays idle",
+                    "offsets.h is stale - re-run tools/gen_offsets.py - mod stays idle",
                     tickOk ? "ok" : "MISMATCH", renderOk ? "ok" : "MISMATCH");
         return false;
     }

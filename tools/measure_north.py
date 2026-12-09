@@ -9,6 +9,19 @@ colours the minimap uses are distinctive enough to match exactly:
 
 Matching those instead of "bright" is the difference between measuring the mod
 and measuring the ocean.
+
+The second version still took a bounding box of every border-coloured pixel. The
+readout text under the disc antialiases to (161, 160, 160), which is inside the
+colour tolerance, so the box grew 122 px downwards and the centre came out 6.4 px
+low. It now takes the largest connected component of border pixels (the rim
+alone) and fits a circle to it; the residual is ~0.3 px, so the centre is exact
+rather than approximate. Same for red: the dot and the "N" letter are separate
+blobs and are never averaged together.
+
+Usage: python tools/measure_north.py [screenshot.png] [compass-degrees]
+
+With the compass heading that was on screen when the shot was taken, it prints
+the expected bearing for north = world -Y and whether the pixels agree.
 """
 
 import math
@@ -22,64 +35,133 @@ SHOT = os.path.join(HERE, "capture_full.png")
 
 BORDER = (0x90, 0xA0, 0xB0)
 NORTH = (0xFF, 0x50, 0x50)
-TOL = 26
+TOL = 22
+
+# Only scan the top-left corner: the disc is anchored there and the game uses
+# similar greys elsewhere on screen.
+SCAN = 420
 
 
 def close(c, target, tol=TOL):
     return all(abs(c[i] - target[i]) <= tol for i in range(3))
 
 
+def blobs(points):
+    """8-connected components of a set of (x, y) pixels, largest first."""
+    remaining = set(points)
+    out = []
+    while remaining:
+        seed = remaining.pop()
+        comp = [seed]
+        stack = [seed]
+        while stack:
+            x, y = stack.pop()
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    n = (x + dx, y + dy)
+                    if n in remaining:
+                        remaining.discard(n)
+                        comp.append(n)
+                        stack.append(n)
+        out.append(comp)
+    out.sort(key=len, reverse=True)
+    return out
+
+
+def fit_circle(points):
+    """Algebraic (Kasa) circle fit: returns (cx, cy, r)."""
+    n = float(len(points))
+    sx = sum(p[0] for p in points)
+    sy = sum(p[1] for p in points)
+    sxx = sum(p[0] ** 2 for p in points)
+    syy = sum(p[1] ** 2 for p in points)
+    sxy = sum(p[0] * p[1] for p in points)
+    sxz = sum(p[0] * (p[0] ** 2 + p[1] ** 2) for p in points)
+    syz = sum(p[1] * (p[0] ** 2 + p[1] ** 2) for p in points)
+    sz = sum(p[0] ** 2 + p[1] ** 2 for p in points)
+
+    a = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]]
+    b = [sxz, syz, sz]
+    for i in range(3):
+        p = max(range(i, 3), key=lambda r: abs(a[r][i]))
+        a[i], a[p] = a[p], a[i]
+        b[i], b[p] = b[p], b[i]
+        for r in range(3):
+            if r == i:
+                continue
+            f = a[r][i] / a[i][i]
+            for c in range(i, 3):
+                a[r][c] -= f * a[i][c]
+            b[r] -= f * b[i]
+    da, db, dc = (b[i] / a[i][i] for i in range(3))
+    cx = da / 2.0
+    cy = db / 2.0
+    return cx, cy, math.sqrt(dc + cx * cx + cy * cy)
+
+
 def main():
-    im = Image.open(SHOT).convert("RGB")
+    shot = sys.argv[1] if len(sys.argv) > 1 else SHOT
+    compass = float(sys.argv[2]) if len(sys.argv) > 2 else None
+
+    im = Image.open(shot).convert("RGB")
     w, h = im.size
     px = im.load()
-    print("screenshot %dx%d" % (w, h))
+    print("screenshot %s  %dx%d" % (os.path.basename(shot), w, h))
 
-    # The disc lives in the top-left, so scan only that region - the game itself
-    # uses similar greys elsewhere and a full-screen scan would pick them up.
-    xmax = min(420, w)
-    ymax = min(420, h)
+    xmax = min(SCAN, w)
+    ymax = min(SCAN, h)
 
-    bx = []
-    by = []
-    for y in range(ymax):
-        for x in range(xmax):
-            if close(px[x, y], BORDER):
-                bx.append(x)
-                by.append(y)
-    if not bx:
+    rim_px = [(x, y) for y in range(ymax) for x in range(xmax) if close(px[x, y], BORDER)]
+    if not rim_px:
         raise SystemExit("no border pixels found - is the mod drawing?")
 
-    left, right = min(bx), max(bx)
-    top, bottom = min(by), max(by)
-    cx = (left + right) / 2.0
-    cy = (top + bottom) / 2.0
-    radius = ((right - left) + (bottom - top)) / 4.0
-    print("disc bbox x[%d..%d] y[%d..%d]" % (left, right, top, bottom))
-    print("disc centre (%.1f, %.1f)  radius %.1f  diameter %.1f" % (cx, cy, radius, radius * 2))
+    rim = blobs(rim_px)
+    rim = max(rim, key=len)
+    cx, cy, radius = fit_circle(rim)
+    resid = sorted(abs(math.hypot(p[0] - cx, p[1] - cy) - radius) for p in rim)
+    print("rim: %d px in largest component, circle fit centre (%.2f, %.2f) r=%.2f"
+          % (len(rim), cx, cy, radius))
+    print("  fit residual: median %.2f px, p90 %.2f px"
+          % (resid[len(resid) // 2], resid[int(len(resid) * 0.9)]))
 
-    # The N letter is drawn above the dot, so take the dot as the centroid of
-    # the red blob's lower half to keep the letter from biasing the angle.
-    pts = []
-    for y in range(ymax):
-        for x in range(xmax):
-            if close(px[x, y], NORTH, 60):
-                pts.append((x, y))
-    if not pts:
+    red_px = [(x, y) for y in range(ymax) for x in range(xmax) if close(px[x, y], NORTH, 40)]
+    if not red_px:
         raise SystemExit("no north marker found")
 
-    mx = sum(p[0] for p in pts) / len(pts)
-    my = sum(p[1] for p in pts) / len(pts)
+    # The dot is the blob that sits on the rim; the letter above it is a separate
+    # blob and would drag the centroid inwards and upwards if averaged in.
+    cand = []
+    for comp in blobs(red_px):
+        mx = sum(p[0] for p in comp) / len(comp)
+        my = sum(p[1] for p in comp) / len(comp)
+        cand.append((len(comp), mx, my))
+    near = [c for c in cand if math.hypot(c[1] - cx, c[2] - cy) > radius * 0.85]
+    n, mx, my = max(near or cand, key=lambda c: c[0])
+
     dx = mx - cx
     dy = my - cy
     bearing = math.degrees(math.atan2(dx, -dy)) % 360.0
-    print("north marker blob %d px at (%.1f, %.1f)" % (len(pts), mx, my))
-    print("  offset (%.1f, %.1f)  distance %.1f (radius %.1f)" % (dx, dy, math.hypot(dx, dy), radius))
+    print("north dot: %d px at (%.1f, %.1f)" % (n, mx, my))
+    print("  offset (%.1f, %.1f)  distance %.1f (radius %.1f, fraction %.3f)"
+          % (dx, dy, math.hypot(dx, dy), radius, math.hypot(dx, dy) / radius))
     print("  bearing %.1f deg clockwise from straight up" % bearing)
-    print("  at radius fraction %.2f" % (math.hypot(dx, dy) / radius if radius else 0))
 
-    print("\nsanity: the mod draws the disc at 1:1 with these pixels if radius is ~%.0f"
-          % 110.0)
+    if compass is not None:
+        # North is world -Y (measured by walking, see NOTES.md). Facing compass
+        # b, north sits b degrees counter-clockwise from straight up.
+        want = (360.0 - compass) % 360.0
+        err = (bearing - want + 180.0) % 360.0 - 180.0
+        print("  compass %.1f -> expected %.1f deg, measured %.1f deg, error %+.1f deg"
+              % (compass, want, bearing, err))
+        print("  %s" % ("AGREES with north = -Y" if abs(err) <= 3.0 else "DISAGREES - recheck"))
+
+    # Config::size = 220 and margin = 16, so the disc must come out at r=110 with
+    # its centre 126 px from the corner. This shot is a 2/3 downscale of a
+    # 2560x1600 framebuffer but the mod sizes itself from the window's client
+    # rect, so the numbers are still 110/126 here - which is itself the check
+    # that the client-rect sizing (commit c46931e) is right.
+    print("\nsanity: config size=220 margin=16 -> radius 110, centre 126;"
+          " got radius %.2f, centre (%.1f, %.1f)" % (radius, cx, cy))
     return 0
 
 
