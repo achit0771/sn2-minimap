@@ -1,5 +1,7 @@
 #include "render/draw.h"
 
+#include <windows.h>
+
 #include <cmath>
 
 #include "offsets.h"
@@ -57,6 +59,78 @@ bool Painter::init(uintptr_t moduleBase) {
     return ok;
 }
 
+namespace {
+
+// Width and height of this process's main window, in client pixels, or false if
+// no such window could be found.
+//
+// This exists because ImGuiIO::DisplaySize cannot be trusted here: it reads
+// 3840x2160 while the client area is 1706x1066. The window's client rect is
+// ground truth - a disc configured 220 units across measures 219 px on a
+// screenshot of that window - so the window is asked directly instead of
+// interpreting ImGui's struct layout, which differs between builds anyway.
+bool clientSizeOf(void** cachedWindow, float* outW, float* outH) {
+    // A cached handle is reused only while the window is still alive; the game
+    // recreates its window when the player changes display mode.
+    HWND hwnd = static_cast<HWND>(*cachedWindow);
+    if (hwnd != nullptr && !IsWindow(hwnd)) {
+        *cachedWindow = nullptr;
+        hwnd = nullptr;
+    }
+
+    if (hwnd == nullptr) {
+        struct Search {
+            DWORD pid;
+            HWND best;
+            long bestArea;
+        } search{GetCurrentProcessId(), nullptr, 0};
+
+        EnumWindows(
+            [](HWND candidate, LPARAM param) -> BOOL {
+                auto* s = reinterpret_cast<Search*>(param);
+                DWORD owner = 0;
+                GetWindowThreadProcessId(candidate, &owner);
+                if (owner != s->pid || !IsWindowVisible(candidate)) {
+                    return TRUE;
+                }
+                // Skip our own helper console and any tool window; the game
+                // window is the one with a client area big enough to draw in.
+                RECT rc{};
+                if (!GetClientRect(candidate, &rc)) {
+                    return TRUE;
+                }
+                const long area = (rc.right - rc.left) * (rc.bottom - rc.top);
+                if (area > s->bestArea) {
+                    s->bestArea = area;
+                    s->best = candidate;
+                }
+                return TRUE;
+            },
+            reinterpret_cast<LPARAM>(&search));
+
+        hwnd = search.best;
+        if (hwnd == nullptr) {
+            return false;
+        }
+        *cachedWindow = hwnd;
+    }
+
+    RECT rc{};
+    if (!GetClientRect(hwnd, &rc)) {
+        return false;
+    }
+    const float w = static_cast<float>(rc.right - rc.left);
+    const float h = static_cast<float>(rc.bottom - rc.top);
+    if (w < 2.0f || h < 2.0f) {
+        return false;
+    }
+    *outW = w;
+    *outH = h;
+    return true;
+}
+
+}  // namespace
+
 void Painter::beginFrame() {
     drawList_ = nullptr;
     if (getForegroundDrawList_ == nullptr) {
@@ -64,9 +138,12 @@ void Painter::beginFrame() {
     }
     drawList_ = getForegroundDrawList_();
 
-    // Display size is authoritative for where to anchor the minimap; fall back
-    // to the last known good value if ImGui has not initialised yet.
-    if (getIO_ != nullptr) {
+    // Prefer the window's own client rect; fall back to ImGui's opinion only if
+    // the window cannot be found (which would be a surprise, but a wrong fallback
+    // is better than no anchor at all).
+    const bool fromWindow = clientSizeOf(&gameWindow_, &width_, &height_);
+    clientSizeValid_ = fromWindow;
+    if (!fromWindow && getIO_ != nullptr) {
         const ImGuiIOHead* io = getIO_();
         if (io != nullptr && io->DisplaySize.x > 1.0f && io->DisplaySize.y > 1.0f) {
             width_ = io->DisplaySize.x;
@@ -88,8 +165,8 @@ void Painter::beginFrame() {
                 // knowing it turns "make the text bigger" into arithmetic.
                 static float logged = 0.0f;
                 if (size != logged) {
-                    SN2MM_INFO("base font size is %.1f px (display %.0fx%.0f)", size, width_,
-                               height_);
+                    SN2MM_INFO("base font size is %.1f px (display %.0fx%.0f from %s)", size,
+                               width_, height_, clientSizeValid_ ? "window" : "ImGui");
                     logged = size;
                 }
                 baseTextSize_ = size;

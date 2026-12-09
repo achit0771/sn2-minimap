@@ -26,8 +26,17 @@ public:
     void beginFrame();
 
     // Screen size in pixels, with a sane fallback if ImGui reports nonsense.
+    //
+    // The client rect of the game's own window, not ImGuiIO::DisplaySize. The
+    // two disagree on this build - DisplaySize reads 3840x2160 while the client
+    // area is 1706x1066 - and the client rect is the one that is known to be
+    // right, because a disc drawn 220 units across measures 219 px on screen.
+    // ImGui's value is kept only as a fallback for when no window is found.
     float width() const { return width_; }
     float height() const { return height_; }
+
+    // Whether width()/height() came from the window rather than from ImGui.
+    bool haveClientSize() const { return clientSizeValid_; }
 
     void line(float x0, float y0, float x1, float y1, ImU32 col, float thickness = 1.0f);
     void circle(float cx, float cy, float radius, ImU32 col, float thickness = 1.0f);
@@ -66,6 +75,11 @@ private:
     void* drawList_ = nullptr;
     float width_ = 1920.0f;
     float height_ = 1080.0f;
+    bool clientSizeValid_ = false;
+    // Cached from the first successful lookup: the process's main window does
+    // not change identity mid-session, and re-enumerating windows every frame
+    // would be a syscall per frame for no reason.
+    void* gameWindow_ = nullptr;
     // Font size the game's own draw list is set to. Read back every frame in
     // beginFrame(); textSized() uses it as the reference for scaling.
     float baseTextSize_ = 13.0f;
