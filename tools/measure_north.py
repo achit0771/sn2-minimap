@@ -31,11 +31,20 @@ import sys
 from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SHOT = os.path.join(HERE, "capture_full.png")
+# Kept stills are named calib_*.png (and gitignored); pass a path to measure
+# your own shot instead.
+SHOT = os.path.join(HERE, "calib_menu.png")
 
 BORDER = (0x90, 0xA0, 0xB0)
 NORTH = (0xFF, 0x50, 0x50)
-TOL = 22
+
+# Tight on purpose. The rim is drawn with no antialiasing into a flat colour, so
+# the core pixels are exactly (144,159,175); a loose tolerance instead catches
+# whatever the world behind the disc happens to be. At 22 the sky in a bright
+# surface frame contributes 14 465 pixels near the border colour and the
+# "largest component" becomes the sky, not the ring - the fit then landed at
+# (301.5, 35.8) with a 30 px residual and reported north 80 deg wrong.
+TOL = 10
 
 # Only scan the top-left corner: the disc is anchored there and the game uses
 # similar greys elsewhere on screen.
@@ -128,15 +137,18 @@ def main():
     if not red_px:
         raise SystemExit("no north marker found")
 
-    # The dot is the blob that sits on the rim; the letter above it is a separate
-    # blob and would drag the centroid inwards and upwards if averaged in.
-    cand = []
-    for comp in blobs(red_px):
-        mx = sum(p[0] for p in comp) / len(comp)
-        my = sum(p[1] for p in comp) / len(comp)
-        cand.append((len(comp), mx, my))
-    near = [c for c in cand if math.hypot(c[1] - cx, c[2] - cy) > radius * 0.85]
-    n, mx, my = max(near or cand, key=lambda c: c[0])
+    # The dot sits on the rim (fraction ~0.99 measured) and the letter sits
+    # radially outside it (~1.09). Picking "the largest blob" is not enough:
+    # when north points straight up the two touch and merge into one blob whose
+    # centroid lands on the letter, reading 1.09 r. Keep only the red pixels in
+    # the dot's radius band and take their centroid - that is the marker.
+    band = [(x, y) for (x, y) in red_px
+            if 0.90 <= math.hypot(x - cx, y - cy) / radius <= 1.03]
+    if not band:
+        raise SystemExit("no red pixels near the rim - marker style changed?")
+    mx = sum(p[0] for p in band) / len(band)
+    my = sum(p[1] for p in band) / len(band)
+    n = len(band)
 
     dx = mx - cx
     dy = my - cy
@@ -156,10 +168,11 @@ def main():
         print("  %s" % ("AGREES with north = -Y" if abs(err) <= 3.0 else "DISAGREES - recheck"))
 
     # Config::size = 220 and margin = 16, so the disc must come out at r=110 with
-    # its centre 126 px from the corner. This shot is a 2/3 downscale of a
-    # 2560x1600 framebuffer but the mod sizes itself from the window's client
-    # rect, so the numbers are still 110/126 here - which is itself the check
-    # that the client-rect sizing (commit c46931e) is right.
+    # its centre 126 px from the corner. Both still frames measure 109.4 and
+    # (126.5, 126.5), which is the check that the disc is sized in the same
+    # pixels the screenshot is taken in - the mod reads the window's client rect
+    # (commit c46931e), and a mismatch there is what made an earlier version
+    # draw a disc that did not line up with the HUD.
     print("\nsanity: config size=220 margin=16 -> radius 110, centre 126;"
           " got radius %.2f, centre (%.1f, %.1f)" % (radius, cx, cy))
     return 0
