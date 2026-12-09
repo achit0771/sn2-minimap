@@ -30,6 +30,27 @@ struct Config {
     // swimming in the dark.
     bool showHeading = true;
 
+    // --- markers --------------------------------------------------------
+    // Per-layer toggles. Beacons and bases are what you navigate by; vehicles
+    // matter less (you can usually see your own) but are cheap to keep on.
+    bool showBeacons = true;
+    bool showVehicles = true;
+    bool showBases = true;
+
+    // A marker's dot shrinks with distance so a far-off cluster does not read
+    // as a blob of identical dots. These are the pixel radii at 0 m and at the
+    // cull radius.
+    float markerDotMin = 2.0f;
+    float markerDotMax = 5.0f;
+    // Markers closer than this show their distance as text. Further out the
+    // number is noise on a 220 px disc - the dot's position already says it.
+    float markerLabelMetres = 60.0f;
+
+    // Markers outside the disc are clamped to the rim rather than dropped, so a
+    // base 200 m away still shows which direction to swim. Set false to hide
+    // them instead.
+    bool clampMarkersToRim = true;
+
     // --- text -----------------------------------------------------------
     // Size of the coordinate readout as a multiple of the game's own font.
     // Relative rather than absolute pixels so it stays proportionate if the
@@ -51,6 +72,14 @@ struct Config {
     uint32_t colPlayer = 0xFF40E0FF;
     uint32_t colNorth = 0xFF5050FF;
     uint32_t colText = 0xFFE0E0E0;
+    // Marker tints, picked to stay apart on the dark blue disc: amber reads as
+    // "something to find", green as "yours", white as "a structure".
+    uint32_t colBeacon = 0xFF30C0F0;
+    uint32_t colVehicle = 0xFF60E070;
+    uint32_t colBase = 0xFFF0F0F0;
+    // Marker distance labels are dimmer than the main readout so they do not
+    // compete with it.
+    uint32_t colMarkerText = 0xC0E0E0E0;
 };
 
 }  // namespace sn2mm

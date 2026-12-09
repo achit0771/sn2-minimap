@@ -105,6 +105,11 @@ def main():
         ]
 
     kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    for fn in (kernel32.Module32FirstW, kernel32.Module32NextW):
+        fn.restype = wintypes.BOOL
+        fn.argtypes = [wintypes.HANDLE, ctypes.POINTER(MODULEENTRY32W)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     snap = kernel32.CreateToolhelp32Snapshot(
         TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid
     )

@@ -213,6 +213,59 @@ outY  = -ahead * scale    // 前 → 屏幕 -Y（玩家永远朝上）
 四分之一圈或符号错会把它推到 20° 或 150°，而圆盘上的 N 标记照样看着是对的——
 这跟 `worldToDisc` 那次是同一个失败形状，所以必须有这个断言。
 
+## 标记层：为什么是 `GetAllActorsOfClass` 而不是 `GUObjectArray`
+
+PLAN.md §4.2 的护栏写着「平时用 `GUObjectArray` 增量比对」。做到这一步时这条被推翻了，
+原因不是它做不到，而是它对不齐：
+
+- `GUObjectArray`（RVA `0x0DA7F670`）里每一项是完整的 `UObject`，要判断「这是个信标还是一块石头」
+  得先取 `UClass*`、再和候选类逐个比指针——而这个候选类集合本来就要靠类访问器拿。
+  也就是说增量遍历省掉的是 `GetAllActorsOfClass` 的开销，却把「每个对象多读两次指针」的成本
+  摊到**全部**对象上；世界里有一百多万个对象，Actor 只有其中很少一部分。
+- `GetAllActorsOfClass` 内部走的就是引擎自己的 actor 索引，返回的已经是过滤好的结果。
+  它是静态函数（`SAX`，返回 void），ABI 已核对：`WorldContextObject`(RCX) /
+  `TSubclassOf<AActor>`(RDX，8 字节 `UClass*`) / `TArray<AActor*>`(R8)。
+  prologue 里没有跳板改造，**可以直接普通调用，不需要 hook**。
+- 所以真正要控制的是**调用频率**，不是换数据源。`MarkerScanner` 每 500ms 扫一次，
+  扫完发布快照，渲染线程只读快照。
+
+**`TArray` 的内存必须还给 `FMemory::Free`。** 引擎填完 `TArray<AActor*>` 后那块缓冲区归调用方，
+但它是 `FMemory` 分配的，不是 CRT。用 `delete`/`free()` 释放不是「漏一点内存」而是**破坏堆**——
+症状会是几十秒后在完全无关的地方崩。已加 `RVA_FMemory_Free`（`?Free@FMemory@@SAXPEAX@Z`）。
+
+**双缓冲，不用锁。** 游戏线程填 `1 - writeIndex_`，然后把 `published_` 用 release store 翻过去；
+渲染线程只 acquire 读 `published_`，碰到的那个槽永远不会被写。游戏线程绝不等渲染线程。
+
+**快照带 `origin`，但旋转用实时 `heading`。** 距离是扫描时刻量的，所以圆心必须用同一个点，
+否则点和它的距离标签会各说各话。但圆盘是 heading-up 的：玩家箭头和北向标都跟着实时航向转，
+如果标记用半秒前的航向旋转，转身时整个标记场会比圆盘慢最多 45°——这是肉眼可见的。
+于是分工：**平移用快照的 `origin`，旋转用本帧的 `heading`**。漂移只剩游泳速度 × 0.5s，
+在 150m 盘上是几米，看不出来；而旋转滞后是直接错位，必须消掉。
+
+**「是否超出量程」用米判断，不要用像素长度。** 第一版写的是
+`lenPx <= radius - 1.5`（给 sqrt 舍入留余量），单测当场抓到：99m/100m 的标记被判成 clamped，
+于是被画成空心圈——等于对外宣称「它在量程外，只是方向对」。改成 `metres <= rangeMetres`
+就没有讨好舍入的余地了。这个坑和 `worldToDisc` 那次同源：**拿派生量（像素）代替原始量（米）做判断**。
+
+**`AUWEPingMarker` / `ASN2PossessableVehicle` / `ASN2Trident` / `ASN2SubmersibleActor` /
+`AUWESculpturalBaseActor` 都用 `_NoRegister` 访问器。** 原因见上一节：它们是 inline 声明不导出，
+导出的是 `?Z_Construct_UClass_<Class>_NoRegister@@YAPEAVUClass@@XZ`（函数，返回 `UClass*`，
+首次调用时构造）。救生舱没有 `AUWEEscapePod`，只有 `ASN2LifepodManager`（size 744），
+且它的 `_NoRegister` 变体解析不到——所以救生舱暂时不在标记层里。
+
+**登录的是类别而不是 Actor 名。** 日志只在第 1 次和每 20 次扫描时打一行
+`marker scan #N: K within 400 m`，外加一次 `marker classes: ping=... base=...` 的指针快照。
+**部分解析失败不致死**：某个类访问器返回 null，`gather()` 跳过那一类，其余照常。
+只有全部为 null 时才 WARN 一次并停在那里——没有任何一类能查，扫描没有意义。
+这一点是刻意的：将来补丁只改掉 Trident 的名字，不该把信标和基地一起拖下线。
+
+**换关卡必须清空，而不是等下一帧去比位置。** 关卡切换时 `GWorld` 换指针、玩家被丢到原点、
+朝向变成单位向量（12:56:49 的日志就是这样）。此时旧世界扫出来的标记不是「稍微偏了一点」，
+而是**从一个已经无意义的原点量出来的**——它们会全部落在看着很合理的错位置上，
+比空图更危险。所以 `tick()` 记住上一次的 `world`，一变就当场把快照清空并把扫描间隔归零
+（立刻重扫，不用等上一关剩下的半秒）。清空走的是同一套双缓冲：先翻 `writeIndex_`，
+再清新槽，再发布。
+
 ## 下次开工的顺序
 
 1. ~~静止帧标定北向~~ —— 已由行走实测确认 `-Y`，开关已删。
@@ -220,4 +273,8 @@ outY  = -ahead * scale    // 前 → 屏幕 -Y（玩家永远朝上）
 3. ~~进游戏复核圆盘~~ —— 已在 build 142521 上实测，见上一节：321.0° 与预测一致。
    若要再验，转几个方向各截一张，`measure_north.py <图> <罗盘度>` 逐张对。
 4. ~~坐标行加上「朝向」或「已走距离」之类更有用的字段~~ —— 已加 `HDG` 行（罗盘度数 + 16 方位名），见上一节。
-5. 之后才是标记层（信标、救生舱、基地）与地形。
+5. ~~标记层（信标、救生舱、基地）~~ —— 代码与单测完成（`src/game/markers.cpp`），**待实机验证**：
+   站到信标旁边看点位是否对得上、远处信标是否落在圆盘边缘、基地是否只出一个点。
+   注意救生舱暂无 actor 类，见上一节末尾。
+6. 之后是地形（PLAN.md §4.3 的 T1 方案：读 `LandscapeComponent` 高度图）。
+

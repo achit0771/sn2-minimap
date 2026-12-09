@@ -43,3 +43,10 @@ tools/crop_*.png
 # artefacts, reproducible by re-running the tools.
 tools/calib_*.png
 tools/look_*.png
+
+# --- generated symbol dumps ---
+# tools/pdb_staticclasses.py writes these; 140 KB of RVA -> name pairs that the
+# PDB regenerates in a few seconds. Underscore prefix marks them as scratch.
+tools/_*.txt
+tools/_*.json
+tools/_*.py

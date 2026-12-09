@@ -500,7 +500,7 @@ void build_minimap(const Player& p, const MarkerList& ms, float zoom, DrawList& 
 | **S1 取数** | 装 hook；`GetFirstLocalPlayerController → GetPlayerPawn → GetActorLocation`；坐标轴标定 | 日志里打出玩家坐标 + 深度，与游戏 ESC 菜单对得上 | 1 天 | ✅ 完成 |
 | **S2 绘制** | hook `ImGui::Render`，`GetForegroundDrawList` 画一个测试圆 | 屏幕上出现一个圈 | 0.5 天 | ✅ 完成 |
 | **S3 雷达 MVP** | 圆盘 + 玩家箭头 + 指北 + 坐标深度文字 | 可玩的小地图 | 2 天 | 🟡 视觉部分完成，**交互全缺**（缩放、开关、配置） |
-| **S4 标记层** | 信标 / 基地 / 载具扫描、距离剔除、图层开关 | 雷达完整 | 2 天 | ⬜ 未开始 |
+| **S4 标记层** | 信标 / 基地 / 载具扫描、距离剔除、图层开关 | 雷达完整 | 2 天 | 🟡 代码完成、单测通过，**待实机验证**（信标/基地/载具三类；残骸与资源节点未做） |
 | **S5 地形** | 高度图烘焙 + 深度色带 | v0.2 主体 | 3~5 天 | ⬜ 未开始 |
 | **S6 大地图** | 全屏、平移缩放、点击标记、迷雾 | v0.2 完成 | 3~4 天 | ⬜ 未开始 |
 | **S7 打磨** | 性能、兼容降级、README | v1.0 | 2 天 | ⬜ 未开始 |

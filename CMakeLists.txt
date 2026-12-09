@@ -35,6 +35,7 @@ add_library(sn2minimap SHARED
     src/hooks.cpp
     src/proxy.cpp
     src/game/game.cpp
+    src/game/markers.cpp
     src/render/draw.cpp
     src/ui/minimap.cpp
     src/util/log.cpp

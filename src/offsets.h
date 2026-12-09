@@ -69,4 +69,18 @@ constexpr uintptr_t RVA_GameplayStatics_ProjectWorldToScreen = 0x046ECE30;
 // proves game-side ImGui is live
 constexpr uintptr_t RVA_UWEImGuiWindowManager_Tick = 0x01303EE0;
 
+// --- marker layer ---------------------------------------------------
+// class accessor: beacons and signals
+constexpr uintptr_t RVA_Class_AUWEPingMarker = 0x069E9370;
+// class accessor: Tadpole and friends
+constexpr uintptr_t RVA_Class_ASN2PossessableVehicle = 0x078D2150;
+// class accessor: the big submarine
+constexpr uintptr_t RVA_Class_ASN2Trident = 0x078FE3A0;
+// class accessor: standalone submersibles
+constexpr uintptr_t RVA_Class_ASN2SubmersibleActor = 0x078F7440;
+// class accessor: one actor per base
+constexpr uintptr_t RVA_Class_AUWESculpturalBaseActor = 0x06A030C0;
+// engine array disposal
+constexpr uintptr_t RVA_FMemory_Free = 0x013E6B70;
+
 }  // namespace sn2mm::rva

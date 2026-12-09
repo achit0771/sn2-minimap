@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "game/markers.h"
 #include "ui/config.h"
 #include "ui/geom.h"
 
@@ -164,9 +165,90 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
     }
 }
 
+void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double heading,
+                 const Config& cfg) {
+    if (snap.markers == nullptr || snap.count <= 0) {
+        return;
+    }
+
+    // Rotation uses this frame's heading, not the one captured at scan time.
+    // The disc is heading-up: the player arrow and the north marker spin with
+    // the live heading, so markers rotated by a heading up to half a second old
+    // would lag the whole disc by as much as 45 degrees during a turn. The scan
+    // origin is still used for the translation, because that is what keeps the
+    // stored distanceMetres and the dot's position measured from the same point;
+    // the resulting drift of a couple of metres is invisible on a 150 m disc.
+    for (int i = 0; i < snap.count; ++i) {
+        const Marker& m = snap.markers[i];
+        if (m.kind == MarkerKind::Beacon && !cfg.showBeacons) {
+            continue;
+        }
+        if (m.kind == MarkerKind::Vehicle && !cfg.showVehicles) {
+            continue;
+        }
+        if (m.kind == MarkerKind::Base && !cfg.showBases) {
+            continue;
+        }
+
+        const double dx = (m.location.X - snap.origin.X) / 100.0;
+        const double dy = (m.location.Y - snap.origin.Y) / 100.0;
+        const MarkerPlacement place = placeMarker(dx, dy, heading, l.radius,
+                                                  static_cast<double>(kConfig.rangeMetres),
+                                                  cfg.clampMarkersToRim);
+        if (!markerVisible(place, cfg.clampMarkersToRim)) {
+            continue;
+        }
+
+        const float x = l.cx + place.x;
+        const float y = l.cy + place.y;
+
+        // Dot radius falls off with distance between the two configured bounds.
+        // Clamped because the stored distance can exceed the cull radius for a
+        // clamped marker.
+        float t = m.distanceMetres / kConfig.rangeMetres;
+        if (t > 1.0f) {
+            t = 1.0f;
+        }
+        const float radius =
+            cfg.markerDotMax + (cfg.markerDotMin - cfg.markerDotMax) * t;
+
+        uint32_t colour = cfg.colBeacon;
+        if (m.kind == MarkerKind::Vehicle) {
+            colour = cfg.colVehicle;
+        } else if (m.kind == MarkerKind::Base) {
+            colour = cfg.colBase;
+        }
+
+        if (place.onRim) {
+            // Hollow ring on the rim: "in this direction, further than the disc
+            // covers". A filled dot would claim a distance it does not have.
+            p.circle(x, y, radius, colour, 1.5f);
+        } else {
+            p.circleFilled(x, y, radius, colour);
+        }
+
+        // Distance label only for things near enough that the number is
+        // actionable, and never for a rim-clamped marker whose distance is
+        // beyond the disc's own scale.
+        const float base = p.baseTextSize();
+        if (!place.onRim && m.distanceMetres <= cfg.markerLabelMetres && base > 1.0f) {
+            // The base size is read from the draw list and is 0 before the first
+            // NewFrame that knows the font. Guarding it here rather than at the
+            // caller keeps the other marker drawing (which needs no text) alive.
+            const float size = base * 1.1f;
+            char buffer[16];
+            std::snprintf(buffer, sizeof(buffer), "%dm",
+                          static_cast<int>(m.distanceMetres + 0.5f));
+            const float w = p.textWidth(buffer) * (size / base);
+            p.textSizedBold(x - w * 0.5f, y - radius - size - 1.0f, cfg.colMarkerText, buffer,
+                            size);
+        }
+    }
+}
+
 }  // namespace
 
-void minimapDraw(Painter& painter, const PlayerState& player) {
+void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers) {
     if (!painter.ready()) {
         return;
     }
@@ -184,6 +266,10 @@ void minimapDraw(Painter& painter, const PlayerState& player) {
         painter.textSized(l.cx - w * 0.5f, l.cy - size * 0.5f, kConfig.colText, "no world", size);
         return;
     }
+
+    // Markers go under the player arrow and the north marker: when three things
+    // overlap at the centre, the one you are looking at is your own position.
+    drawMarkers(painter, l, markers, player.heading, kConfig);
 
     drawNorthMarker(painter, l, player, kConfig);
     drawPlayerArrow(painter, l, kConfig);

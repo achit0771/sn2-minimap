@@ -74,4 +74,77 @@ inline int compassBearingInt(double heading) {
     return static_cast<int>(compassDegrees(heading) + 0.5) % 360;
 }
 
+// Where a marker goes on the disc, and whether it goes there at all.
+//
+// `metresPerRadius` is how far the rim is: Config::rangeMetres. Offsets are in
+// metres, so the conversion to pixels happens exactly once, here, rather than
+// being folded into the caller's scale factor - two places multiplying by the
+// same constant is how a marker ends up at the wrong distance from the centre
+// while still looking "about right".
+//
+// Markers beyond the rim are clamped onto it instead of vanishing. That is the
+// difference between a minimap and a radar: a base 400 m north is still worth a
+// dot on the rim telling you to go north, especially in a game where the disc
+// only covers 150 m.
+struct MarkerPlacement {
+    float x = 0.0f;    // screen offset from the disc centre
+    float y = 0.0f;
+    bool onRim = false;  // true when clamped, so the caller can draw it hollow
+};
+
+inline MarkerPlacement placeMarker(double dxMetres, double dyMetres, double heading,
+                                   double radiusPx, double metresPerRadius, bool clampToRim) {
+    MarkerPlacement out;
+    const double metres = std::sqrt(dxMetres * dxMetres + dyMetres * dyMetres);
+    // The whole disc is `radiusPx` wide at `metresPerRadius` metres, so one
+    // metre is radiusPx / metresPerRadius pixels.
+    const double pxPerMetre = metresPerRadius > 0.0 ? radiusPx / metresPerRadius : 0.0;
+
+    float ux = 0.0f;
+    float uy = 0.0f;
+    worldToDisc(dxMetres, dyMetres, heading, pxPerMetre, &ux, &uy);
+
+    // "Inside" is decided in metres, not in pixels. Deciding it on the pixel
+    // length needs a fudge factor for rounding, and any fudge factor makes
+    // markers that are genuinely inside the range get reported as clamped -
+    // they would then be drawn hollow, claiming a distance they do not have.
+    // Comparing the distance the caller already has avoids the question.
+    if (metres <= metresPerRadius) {
+        out.x = ux;
+        out.y = uy;
+        out.onRim = false;
+        return out;
+    }
+    if (!clampToRim) {
+        // Sentinel: markerVisible() reports it hidden. Keeping this explicit
+        // rather than adding a bool avoids a third out-parameter.
+        out.x = 0.0f;
+        out.y = 0.0f;
+        out.onRim = true;
+        return out;
+    }
+    // Normalise the already-projected pixel vector and scale it to just inside
+    // the rim, so a dot of any radius stays on the disc instead of straddling
+    // its border. Normalising in pixel space rather than re-deriving from the
+    // metre offsets keeps this identical to the unclamped direction, which is
+    // the property the caller depends on.
+    //
+    // No zero-length guard is needed: reaching here means metres > rangeMetres,
+    // so the offset is non-zero and so is its projection.
+    const double limit = radiusPx - 1.5;
+    const double lenPx = std::sqrt(static_cast<double>(ux) * ux + static_cast<double>(uy) * uy);
+    const double f = lenPx > 1e-9 ? limit / lenPx : 0.0;
+    out.x = static_cast<float>(ux * f);
+    out.y = static_cast<float>(uy * f);
+    out.onRim = true;
+    return out;
+}
+
+// Whether placeMarker()'s result should be drawn. Separate because `onRim` also
+// means "clamped", and the caller needs to tell "clamped, draw hollow" from
+// "off the map, drop".
+inline bool markerVisible(const MarkerPlacement& p, bool clampToRim) {
+    return clampToRim || !p.onRim;
+}
+
 }  // namespace sn2mm

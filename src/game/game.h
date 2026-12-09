@@ -44,6 +44,12 @@ public:
 
     bool haveWorld() const { return world_ != nullptr; }
 
+    // The live world pointer, or null outside a level. The marker scanner needs
+    // it as the world context for GetAllActorsOfClass; it is the same pointer
+    // refresh() just validated, so callers can trust it for the rest of the
+    // game-thread callback.
+    void* world() const { return world_; }
+
 private:
     void* world_ = nullptr;
     void* playerController_ = nullptr;

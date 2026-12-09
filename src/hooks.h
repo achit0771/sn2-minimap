@@ -15,11 +15,13 @@ namespace sn2mm {
 
 class Painter;
 class GameReader;
+class MarkerScanner;
 
 // Verifies the executable matches the build offsets.h was generated from, then
 // installs both detours. Returns false (and logs why) on a build mismatch -
 // hooking the wrong bytes freezes the engine instead of failing loudly.
-bool hooksInstall(uintptr_t moduleBase, Painter* painter, GameReader* reader);
+bool hooksInstall(uintptr_t moduleBase, Painter* painter, GameReader* reader,
+                  MarkerScanner* markers);
 
 // Makes the detours inert. Safe to call from DllMain; does not uninstall
 // MinHook, because MH_DisableHook suspends threads and would deadlock under

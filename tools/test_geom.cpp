@@ -158,6 +158,71 @@ int main() {
         checkPoint("logged frame: fwd (0.87 -0.48)", sn2mm::compassDegrees(h), "ENE");
     }
 
+    // --- marker placement --------------------------------------------------
+    // The disc is 100 px in radius and covers 100 m to the rim, so one metre is
+    // one pixel. That choice is deliberate: it makes every expected value below
+    // readable without arithmetic, and a scale error shows up as a wrong number
+    // rather than as a plausible-looking one.
+    {
+        const double h = headingForCompass(0.0);  // facing north
+        // A beacon 50 m dead ahead sits halfway up the disc.
+        sn2mm::MarkerPlacement p = sn2mm::placeMarker(0.0, -50.0, h, 100.0, 100.0, true);
+        checkNear("marker ahead: 50 m -> 50 px up", p.y, -50.0, 1e-3);
+        checkNear("marker ahead: no sideways drift", p.x, 0.0, 1e-3);
+        if (p.onRim) {
+            std::printf("FAIL %-46s clamped at 50 of 100 m\n", "marker ahead stays inside");
+            ++g_failures;
+        }
+
+        // A beacon on the rim is drawn, not clamped away.
+        p = sn2mm::placeMarker(0.0, -99.0, h, 100.0, 100.0, true);
+        if (p.onRim) {
+            std::printf("FAIL %-46s reported clamped at 99 of 100 m\n", "marker rim is inside");
+            ++g_failures;
+        }
+
+        // 400 m ahead is off the disc: it clamps to the rim and keeps its
+        // direction, which is the whole reason the clamp exists.
+        p = sn2mm::placeMarker(0.0, -400.0, h, 100.0, 100.0, true);
+        if (!p.onRim) {
+            std::printf("FAIL %-46s 400 m did not clamp\n", "far marker clamps");
+            ++g_failures;
+        }
+        checkNear("clamped marker: still straight up", p.x, 0.0, 1e-3);
+        checkNear("clamped marker: at the rim", p.y, -98.5, 0.5);
+
+        // Same marker with the clamp turned off is dropped rather than drawn at
+        // a position it does not have.
+        p = sn2mm::placeMarker(0.0, -400.0, h, 100.0, 100.0, false);
+        if (sn2mm::markerVisible(p, false)) {
+            std::printf("FAIL %-46s drawn despite clamp disabled\n", "unclamped far marker hidden");
+            ++g_failures;
+        }
+
+        // Scale is the thing most likely to be silently wrong: a marker at half
+        // the disc's range must land at half its radius, whatever the numbers.
+        p = sn2mm::placeMarker(0.0, -25.0, h, 220.0, 50.0, true);
+        checkNear("half range -> half radius", p.y, -110.0, 1e-3);
+    }
+
+    // A marker to starboard must land right of centre, not above it - the same
+    // transposed-axis failure the disc transform had, checked again at the
+    // marker layer because it has its own copy of the scale factor.
+    {
+        const double h = headingForCompass(0.0);  // facing north
+        const sn2mm::MarkerPlacement p = sn2mm::placeMarker(50.0, 0.0, h, 100.0, 100.0, true);
+        checkNear("marker to starboard -> +X", p.x, 50.0, 1e-3);
+        checkNear("marker to starboard -> no Y", p.y, 0.0, 1e-3);
+    }
+
+    // A marker behind the player while facing north must land below centre. This
+    // is the one case a sign error in `ahead` cannot hide.
+    {
+        const double h = headingForCompass(0.0);
+        const sn2mm::MarkerPlacement p = sn2mm::placeMarker(0.0, 30.0, h, 100.0, 100.0, true);
+        checkNear("marker behind -> below centre", p.y, 30.0, 1e-3);
+    }
+
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);
         return 1;

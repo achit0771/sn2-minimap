@@ -21,6 +21,7 @@ std::atomic<bool> g_active{false};
 
 Painter* g_painter = nullptr;
 GameReader* g_reader = nullptr;
+MarkerScanner* g_markers = nullptr;
 
 using TickFn = void (*)(void* self, float deltaSeconds);
 using RenderFn = void (*)();
@@ -60,13 +61,36 @@ void detourTick(void* self, float deltaSeconds) {
         if (n == 1) {
             SN2MM_INFO("game thread hook is live");
         }
+
+        // The marker scan shares this callback because GetAllActorsOfClass and
+        // the UClass accessors are game-thread-only, and this is the game
+        // thread. It rate-limits itself internally; calling it every tick is
+        // how the interval gets measured honestly instead of being tied to the
+        // render rate.
+        if (g_markers != nullptr) {
+            const PlayerState& player = g_reader->player();
+            if (player.valid) {
+                // The position goes in because every distance is measured from
+                // it; the heading goes in too, but the drawing code deliberately
+                // rotates by the *live* heading instead (see drawMarkers): a
+                // heading half a second old would lag the player arrow by up to
+                // 45 degrees mid-turn.
+                g_markers->tick(g_reader->world(), player.location, player.heading,
+                                GetTickCount64());
+            }
+        }
     }
 }
 
 void detourRender() {
     if (g_active.load(std::memory_order_relaxed) && g_painter != nullptr && g_reader != nullptr) {
         g_painter->beginFrame();
-        minimapDraw(*g_painter, g_reader->player());
+        // Snapshot once per frame: the scan buffer can flip underneath us
+        // between reading the pointer and reading the count, so both come from
+        // the same publication.
+        const MarkerSnapshot markers = g_markers != nullptr ? g_markers->snapshot()
+                                                            : MarkerSnapshot{};
+        minimapDraw(*g_painter, g_reader->player(), markers);
 
         const uint64_t n = g_frameCount.fetch_add(1, std::memory_order_relaxed) + 1;
         if (n == 1) {
@@ -106,15 +130,17 @@ bool hooksInstalled() {
     return g_installed.load();
 }
 
-bool hooksInstall(uintptr_t moduleBase, Painter* painter, GameReader* reader) {
+bool hooksInstall(uintptr_t moduleBase, Painter* painter, GameReader* reader,
+                  MarkerScanner* markers) {
     if (g_installed.load()) {
         return true;
     }
-    if (painter == nullptr || reader == nullptr) {
+    if (painter == nullptr || reader == nullptr || markers == nullptr) {
         return false;
     }
     g_painter = painter;
     g_reader = reader;
+    g_markers = markers;
 
     // Every RVA came from one specific executable. Hooking a different build
     // does not fail loudly in MinHook - the addresses are still mapped - it

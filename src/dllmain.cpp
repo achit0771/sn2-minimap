@@ -9,6 +9,7 @@
 #include <atomic>
 
 #include "game/game.h"
+#include "game/markers.h"
 #include "hooks.h"
 #include "render/draw.h"
 #include "util/log.h"
@@ -57,6 +58,7 @@ DWORD WINAPI workerThread(LPVOID) {
 
     static sn2mm::Painter painter;
     static sn2mm::GameReader reader;
+    static sn2mm::MarkerScanner markers;
 
     if (!painter.init(moduleBase())) {
         SN2MM_ERROR("painter init failed; mod stays idle");
@@ -66,11 +68,17 @@ DWORD WINAPI workerThread(LPVOID) {
         SN2MM_ERROR("game reader init failed; mod stays idle");
         return 0;
     }
+    if (!markers.init(moduleBase())) {
+        // Not fatal: the disc, the readout and the north marker all work
+        // without the marker layer, and a partially resolved marker table is
+        // exactly what a future game patch would produce. Say so and carry on.
+        SN2MM_WARN("marker scanner init failed; markers disabled, disc still drawn");
+    }
 
     // The engine is created a few frames after our thread starts, so retry the
     // hook install until it succeeds or we run out of patience.
     for (int attempt = 1; attempt <= 60 && !g_stopRequested.load(); ++attempt) {
-        if (sn2mm::hooksInstall(moduleBase(), &painter, &reader)) {
+        if (sn2mm::hooksInstall(moduleBase(), &painter, &reader, &markers)) {
             SN2MM_INFO("startup complete on attempt %d", attempt);
             return 0;
         }
