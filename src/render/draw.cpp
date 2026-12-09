@@ -131,12 +131,16 @@ bool clientSizeOf(void** cachedWindow, float* outW, float* outH) {
 
 }  // namespace
 
-void Painter::beginFrame() {
-    drawList_ = nullptr;
-    if (getForegroundDrawList_ == nullptr) {
-        return;
+void Painter::beginFrame(void* drawList) {
+    // The loader owns the ImGui::Render detour and hands the live foreground
+    // draw list to every registered callback. Prefer it: it is the same pointer
+    // GetForegroundDrawList would return, obtained by the code that actually
+    // knows a frame is in progress. The local resolution below stays as a
+    // fallback so this class still works when driven directly by a test.
+    drawList_ = drawList;
+    if (drawList_ == nullptr && getForegroundDrawList_ != nullptr) {
+        drawList_ = getForegroundDrawList_();
     }
-    drawList_ = getForegroundDrawList_();
 
     // Prefer the window's own client rect; fall back to ImGui's opinion only if
     // the window cannot be found (which would be a surprise, but a wrong fallback

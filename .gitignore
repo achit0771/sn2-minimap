@@ -11,8 +11,11 @@ cmake-build-*/
 *.exp
 
 # --- mod binaries ---
-# The compiled proxy DLL is a release artifact, not source.
+# The compiled plugin is a release artifact, not source. The old proxy name is
+# kept here only so a pre-migration working copy does not stage it by accident.
+sn2-minimap.dll
 tbs.dll
+tbs.dll.old*
 *.dll.disabled
 backup_*.dll
 
@@ -35,8 +38,12 @@ Thumbs.db
 desktop.ini
 
 # --- measurement crops ---
-# Enlarged regions saved by tools/measure_north.py for eyeballing.
+# Enlarged regions saved by tools/measure_north.py and tools/measure_disc.py for
+# eyeballing. Every one is a NEAREST resize of a screenshot, reproducible in a
+# second; the coordinates that matter are in the scripts, not the PNGs.
 tools/crop_*.png
+tools/zoom_*.png
+tools/view_*.png
 
 # --- calibration stills ---
 # Saved by tools/snap_calib.py and tools/measure_north.py; pure measurement

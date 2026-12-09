@@ -11,28 +11,56 @@ namespace sn2mm {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
-
-const Config kConfig;
-
-// The disc is drawn top-left. The game's own HUD clusters live along the bottom
-// (hotbar bottom-centre, status bottom-right) and top-right (objectives), so the
-// top-left corner is the one region that stays clear of all of them.
+// Where the disc sits and how big it is, in client pixels.
 struct Layout {
     float cx;
     float cy;
     float radius;
 };
 
+// The disc is anchored to a screen corner. A corner anchor rather than a
+// fraction of the screen: the disc is sized in pixels, so a 1440p display gets
+// the same disc as a 1080p one, and a HUD element belongs in a corner.
 Layout layoutFor(const Painter& painter, const Config& cfg) {
-    (void)painter;  // anchored to the corner, so the screen size no longer matters
     const float r = cfg.size * 0.5f;
-    return Layout{r + cfg.margin, r + cfg.margin, r};
+    const float y = r + cfg.margin;
+    // Anchored to a corner rather than to a fraction of the screen: the disc is
+    // sized in pixels, so a 1440p display gets the same disc as a 1080p one and
+    // the corner is where a HUD element belongs.
+    //
+    // The right corner is the one the player can spare. The game's own HUD runs
+    // along the bottom (hotbar bottom-centre, status bottom-right) and the
+    // objectives panel lives top-left, so top-right is the clear region.
+    if (!cfg.anchorRight) {
+        return Layout{r + cfg.margin, y, r};
+    }
+    // Without a client size yet (first frame) fall back to the left corner for
+    // one frame rather than drawing off-screen at a negative x.
+    const float width = painter.width();
+    if (width < cfg.size + cfg.margin * 2.0f) {
+        return Layout{r + cfg.margin, y, r};
+    }
+    return Layout{width - r - cfg.margin, y, r};
 }
 
 void drawBackdrop(Painter& p, const Layout& l, const Config& cfg) {
     // Opaque-ish disc so the world behind it does not fight the icons.
-    p.circleFilled(l.cx, l.cy, l.radius, cfg.colBackground);
+    //
+    // The alpha comes from Config::opacity rather than from the colour's own
+    // top byte: opacity is the knob a player would reach for, and a colour with
+    // a baked-in alpha sitting next to an unused opacity field is how "the
+    // slider does nothing" bugs start. The colour supplies the hue only.
+    int alpha = static_cast<int>(cfg.opacity * 255.0f + 0.5f);
+    if (alpha < 0) {
+        alpha = 0;
+    }
+    if (alpha > 255) {
+        alpha = 255;
+    }
+    const ImU32 background = (cfg.colBackground & 0x00FFFFFFu) |
+                             (static_cast<ImU32>(alpha) << 24);
+
+    p.circleFilled(l.cx, l.cy, l.radius, background);
     p.circle(l.cx, l.cy, l.radius, cfg.colBorder, 2.0f);
 }
 
@@ -55,6 +83,31 @@ void drawGrid(Painter& p, const Layout& l, const Config& cfg) {
     const float half = l.radius * 0.7071f;  // radius / sqrt(2)
     p.line(l.cx - half, l.cy, l.cx + half, l.cy, cfg.colGrid, 1.0f);
     p.line(l.cx, l.cy - half, l.cx, l.cy + half, cfg.colGrid, 1.0f);
+}
+
+// The radius, as a number, tucked against the bottom of the disc.
+//
+// Without it the zoom is invisible: the rings, the player arrow and the north
+// marker all scale together, so a disc covering 80 m and one covering 400 m look
+// identical apart from the markers on them. Printing the range is the cheapest
+// way to make N legible, and it costs one short string on a dark patch of the
+// disc where nothing else is drawn.
+void drawScaleLabel(Painter& p, const Layout& l, const Config& cfg) {
+    const float base = p.baseTextSize();
+    if (base < 1.0f) {
+        return;  // no font yet
+    }
+    const float size = base * 1.15f;
+    const float scale = size / base;
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "%.0f m", static_cast<double>(cfg.rangeMetres()));
+    const float w = p.textWidth(buffer) * scale;
+    // Just inside the rim, a little above the bottom edge - far enough in not to
+    // collide with the border, far enough down not to sit on the crosshair.
+    // colRing is far too faint for text (it is 31% alpha, meant to sit under
+    // everything); the marker label colour is dim enough to stay secondary but
+    // still readable over the backdrop.
+    p.textSized(l.cx - w * 0.5f, l.cy + l.radius * 0.74f, cfg.colMarkerText, buffer, size);
 }
 
 void drawPlayerArrow(Painter& p, const Layout& l, const Config& cfg) {
@@ -115,8 +168,8 @@ float centredX(const Painter& p, const Layout& l, const Config& cfg, float width
 }
 
 void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const Config& cfg) {
-    // The readout sits under the disc, centred on it. The disc is anchored to the
-    // top-left corner now, so there is nothing below it to collide with.
+    // The readout sits under the disc, centred on it. The disc is anchored to a
+    // top corner, so there is nothing below it to collide with.
     const float base = p.baseTextSize();
     float size = base > 0.0f ? base * cfg.readoutScale : 26.0f;
     if (size < cfg.readoutMinSize) {
@@ -165,11 +218,71 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
     }
 }
 
+// Rim markers are collapsed into this many angular buckets. The buckets have to
+// stay far enough apart to read as separate directions, which is the whole point
+// of a rim marker, so the count follows the disc's circumference rather than
+// being a constant: at the default 320 px disc that is ~1005 px of rim, and 24
+// buckets put the rings ~42 px apart. It also matches the compass's own 16-point
+// resolution closely enough that a ring never claims more precision than the
+// bearing label next to it.
+constexpr int kRimBuckets = 24;
+
+// One survivor per bucket: the nearest marker pointing that way.
+struct RimSlot {
+    int markerIndex = -1;
+    double metres = 0.0;
+};
+
+// A distance label waiting to be drawn. Collected during the first pass instead
+// of drawn inline so they can be laid out nearest-first: with a cluster of
+// markers around the player the labels otherwise stack into an unreadable pile
+// of "2m" over "5m" over "23m".
+struct LabelSlot {
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 0.0f;
+    float size = 0.0f;
+    float halfWidth = 0.0f;
+    float metres = 0.0f;
+    uint32_t colour = 0;
+    char text[16] = {};
+};
+
+// Beyond this many labels the disc is a wall of text anyway; the near ones have
+// already claimed the space.
+constexpr int kMaxLabels = 24;
+
 void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double heading,
                  const Config& cfg) {
     if (snap.markers == nullptr || snap.count <= 0) {
         return;
     }
+
+    // The disc's own scale, not a constant: the zoom stop in force this frame
+    // decides how many metres the radius covers, and both the clamping and the
+    // dot-size falloff have to agree with what the rings were drawn at.
+    const double rangeMetres = static_cast<double>(cfg.rangeMetres());
+
+    // Dot radius falls off with distance between the two configured bounds.
+    // Clamped because the stored distance can exceed the cull radius for a
+    // clamped marker.
+    const auto radiusFor = [&](const Marker& m) {
+        float t = m.distanceMetres / static_cast<float>(rangeMetres);
+        if (t > 1.0f) {
+            t = 1.0f;
+        }
+        return cfg.markerDotMax + (cfg.markerDotMin - cfg.markerDotMax) * t;
+    };
+
+    const auto colourFor = [&](const Marker& m) {
+        if (m.kind == MarkerKind::Vehicle) {
+            return cfg.colVehicle;
+        }
+        if (m.kind == MarkerKind::Base) {
+            return cfg.colBase;
+        }
+        return cfg.colBeacon;
+    };
 
     // Rotation uses this frame's heading, not the one captured at scan time.
     // The disc is heading-up: the player arrow and the north marker spin with
@@ -178,6 +291,16 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
     // origin is still used for the translation, because that is what keeps the
     // stored distanceMetres and the dot's position measured from the same point;
     // the resulting drift of a couple of metres is invisible on a 150 m disc.
+
+    RimSlot rim[kRimBuckets];
+    LabelSlot labels[kMaxLabels];
+    int labelCount = 0;
+
+    // Pass 1 draws everything that lands inside the disc, and for everything that
+    // does not, remembers only the nearest one per angular bucket. Nothing is
+    // drawn for the rim here: the bucket's survivor is not known until every
+    // marker has been seen, and drawing as we go would leave the losers on
+    // screen.
     for (int i = 0; i < snap.count; ++i) {
         const Marker& m = snap.markers[i];
         if (m.kind == MarkerKind::Beacon && !cfg.showBeacons) {
@@ -192,46 +315,43 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
 
         const double dx = (m.location.X - snap.origin.X) / 100.0;
         const double dy = (m.location.Y - snap.origin.Y) / 100.0;
-        const MarkerPlacement place = placeMarker(dx, dy, heading, l.radius,
-                                                  static_cast<double>(kConfig.rangeMetres),
+        const MarkerPlacement place = placeMarker(dx, dy, heading, l.radius, rangeMetres,
                                                   cfg.clampMarkersToRim);
         if (!markerVisible(place, cfg.clampMarkersToRim)) {
             continue;
         }
 
+        if (place.onRim) {
+            // The clamped point sits on the rim, so its screen angle *is* its
+            // bearing. Bucketing on the angle rather than on the world bearing
+            // keeps the buckets aligned with the picture as the disc rotates.
+            double angle = std::atan2(static_cast<double>(place.y),
+                                      static_cast<double>(place.x));
+            if (angle < 0.0) {
+                angle += 6.283185307179586;
+            }
+            int bucket = static_cast<int>(angle / 6.283185307179586 * kRimBuckets);
+            if (bucket >= kRimBuckets) {
+                bucket = kRimBuckets - 1;  // atan2 rounding at the wrap point
+            }
+            if (rim[bucket].markerIndex < 0 || m.distanceMetres < rim[bucket].metres) {
+                rim[bucket].markerIndex = i;
+                rim[bucket].metres = m.distanceMetres;
+            }
+            continue;
+        }
+
         const float x = l.cx + place.x;
         const float y = l.cy + place.y;
-
-        // Dot radius falls off with distance between the two configured bounds.
-        // Clamped because the stored distance can exceed the cull radius for a
-        // clamped marker.
-        float t = m.distanceMetres / kConfig.rangeMetres;
-        if (t > 1.0f) {
-            t = 1.0f;
-        }
-        const float radius =
-            cfg.markerDotMax + (cfg.markerDotMin - cfg.markerDotMax) * t;
-
-        uint32_t colour = cfg.colBeacon;
-        if (m.kind == MarkerKind::Vehicle) {
-            colour = cfg.colVehicle;
-        } else if (m.kind == MarkerKind::Base) {
-            colour = cfg.colBase;
-        }
-
-        if (place.onRim) {
-            // Hollow ring on the rim: "in this direction, further than the disc
-            // covers". A filled dot would claim a distance it does not have.
-            p.circle(x, y, radius, colour, 1.5f);
-        } else {
-            p.circleFilled(x, y, radius, colour);
-        }
+        const float radius = radiusFor(m);
+        p.circleFilled(x, y, radius, colourFor(m));
 
         // Distance label only for things near enough that the number is
-        // actionable, and never for a rim-clamped marker whose distance is
-        // beyond the disc's own scale.
+        // actionable. A rim-clamped marker is never labelled: its distance is by
+        // definition beyond the disc's own scale. Collecting rather than drawing
+        // here lets the layout pass below resolve collisions between labels.
         const float base = p.baseTextSize();
-        if (!place.onRim && m.distanceMetres <= cfg.markerLabelMetres && base > 1.0f) {
+        if (m.distanceMetres <= cfg.markerLabelMetres && base > 1.0f && labelCount < kMaxLabels) {
             // The base size is read from the draw list and is 0 before the first
             // NewFrame that knows the font. Guarding it here rather than at the
             // caller keeps the other marker drawing (which needs no text) alive.
@@ -240,40 +360,165 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
             std::snprintf(buffer, sizeof(buffer), "%dm",
                           static_cast<int>(m.distanceMetres + 0.5f));
             const float w = p.textWidth(buffer) * (size / base);
-            p.textSizedBold(x - w * 0.5f, y - radius - size - 1.0f, cfg.colMarkerText, buffer,
-                            size);
+
+            LabelSlot& slot = labels[labelCount++];
+            slot.x = x;
+            slot.y = y - radius - size - 1.0f;
+            slot.radius = radius;
+            slot.size = size;
+            slot.halfWidth = w * 0.5f;
+            slot.metres = m.distanceMetres;
+            slot.colour = cfg.colMarkerText;
+            std::snprintf(slot.text, sizeof(slot.text), "%dm",
+                          static_cast<int>(m.distanceMetres + 0.5f));
         }
+    }
+
+    // Labels are laid out nearest-first, because when several markers crowd the
+    // same spot - a tadpole with its chassis and a couple of loose pieces, say -
+    // the nearest one is the number the player is actually reading. Insertion
+    // sort: at most kMaxLabels entries.
+    for (int i = 1; i < labelCount; ++i) {
+        const LabelSlot key = labels[i];
+        int j = i - 1;
+        while (j >= 0 && labels[j].metres > key.metres) {
+            labels[j + 1] = labels[j];
+            --j;
+        }
+        labels[j + 1] = key;
+    }
+
+    // Each label is nudged upwards while its box still collides with one already
+    // placed. Stacking keeps every number legible; drawing them where they fall
+    // produced "2m/5m/23m" printed on top of each other at the disc's centre.
+    constexpr int kMaxNudges = 6;
+
+    // Glyph boxes that merely touch still read as one string - "15m" ending at
+    // x=2382 and "11m" starting at x=2385 printed as "15m11m", which is not a
+    // number at all. Every box therefore carries a gap on each side, so two
+    // labels side by side are treated as colliding and one of them moves.
+    constexpr float kLabelGapPx = 5.0f;
+    float placedTop[kMaxLabels];
+    float placedBottom[kMaxLabels];
+    float placedLeft[kMaxLabels];
+    float placedRight[kMaxLabels];
+    float placedAnchorX[kMaxLabels];
+    float placedAnchorY[kMaxLabels];
+    int placedCount = 0;
+
+    // Markers closer together than this many pixels are the same cluster - a
+    // tadpole sitting on its own chassis, a base's modules, two beacons dropped
+    // on one outcrop. Labelling each one produced a ladder of "16m / 15m / 15m /
+    // 13m" above the disc's centre, which reads as noise and buries the value
+    // that matters. One label per cluster: the nearest, since the list is
+    // already sorted nearest-first.
+    constexpr float kClusterPixels = 14.0f;
+
+    for (int i = 0; i < labelCount; ++i) {
+        LabelSlot& slot = labels[i];
+
+        bool duplicated = false;
+        for (int q = 0; q < placedCount; ++q) {
+            const float ddx = slot.x - placedAnchorX[q];
+            const float ddy = slot.y - placedAnchorY[q];
+            if (ddx * ddx + ddy * ddy < kClusterPixels * kClusterPixels) {
+                duplicated = true;
+                break;
+            }
+        }
+        if (duplicated) {
+            continue;
+        }
+
+        float top = slot.y;
+        int nudges = 0;
+        bool collides = true;
+        while (collides && nudges <= kMaxNudges) {
+            collides = false;
+            for (int q = 0; q < placedCount; ++q) {
+                // Vertical overlap plus horizontal overlap means the two boxes
+                // would print over each other. Both tests are inflated by the
+                // gap, so labels that would touch are also pushed apart.
+                const bool vOverlap = top < placedBottom[q] + kLabelGapPx &&
+                                      top + slot.size > placedTop[q] - kLabelGapPx;
+                const bool hOverlap = slot.x - slot.halfWidth < placedRight[q] + kLabelGapPx &&
+                                      slot.x + slot.halfWidth > placedLeft[q] - kLabelGapPx;
+                if (vOverlap && hOverlap) {
+                    collides = true;
+                    break;
+                }
+            }
+            if (collides) {
+                top -= slot.size + 2.0f;
+                ++nudges;
+            }
+        }
+        if (collides) {
+            continue;  // no room left: a missing label beats one printed over another
+        }
+
+        p.textSizedBold(slot.x - slot.halfWidth, top, slot.colour, slot.text, slot.size);
+
+        placedTop[placedCount] = top;
+        placedBottom[placedCount] = top + slot.size;
+        placedLeft[placedCount] = slot.x - slot.halfWidth;
+        placedRight[placedCount] = slot.x + slot.halfWidth;
+        // The anchor, not the nudged box: clustering asks "is this the same
+        // marker as one already labelled", which is about where the marker is,
+        // not about where its text ended up after being moved out of the way.
+        placedAnchorX[placedCount] = slot.x;
+        placedAnchorY[placedCount] = slot.y;
+        ++placedCount;
+    }
+
+    // Pass 2: the survivors, all hollow. A hollow ring says "in this direction,
+    // further than the disc covers" - a filled dot would claim a distance it
+    // does not have.
+    for (int b = 0; b < kRimBuckets; ++b) {
+        const int i = rim[b].markerIndex;
+        if (i < 0) {
+            continue;
+        }
+        const Marker& m = snap.markers[i];
+        // Re-placed rather than remembered: one sqrt is cheaper than carrying a
+        // parallel array of placements, and the inputs have not changed.
+        const double dx = (m.location.X - snap.origin.X) / 100.0;
+        const double dy = (m.location.Y - snap.origin.Y) / 100.0;
+        const MarkerPlacement place = placeMarker(dx, dy, heading, l.radius, rangeMetres, true);
+        p.circle(l.cx + place.x, l.cy + place.y, radiusFor(m), colourFor(m), 1.5f);
     }
 }
 
 }  // namespace
 
-void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers) {
-    if (!painter.ready()) {
+void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers,
+                 const Config& cfg) {
+    if (!painter.ready() || !cfg.visible) {
         return;
     }
-    const Layout l = layoutFor(painter, kConfig);
+    const Layout l = layoutFor(painter, cfg);
 
-    drawBackdrop(painter, l, kConfig);
-    drawRangeRings(painter, l, kConfig);
-    drawGrid(painter, l, kConfig);
+    drawBackdrop(painter, l, cfg);
+    drawRangeRings(painter, l, cfg);
+    drawGrid(painter, l, cfg);
 
     if (!player.valid) {
         // Keep the frame visible but obviously inert, so a missing world is
         // diagnosable at a glance instead of looking like a broken mod.
         const float size = painter.baseTextSize() * 1.2f;
         const float w = painter.textWidth("no world") * (size / painter.baseTextSize());
-        painter.textSized(l.cx - w * 0.5f, l.cy - size * 0.5f, kConfig.colText, "no world", size);
+        painter.textSized(l.cx - w * 0.5f, l.cy - size * 0.5f, cfg.colText, "no world", size);
         return;
     }
 
     // Markers go under the player arrow and the north marker: when three things
     // overlap at the centre, the one you are looking at is your own position.
-    drawMarkers(painter, l, markers, player.heading, kConfig);
+    drawMarkers(painter, l, markers, player.heading, cfg);
 
-    drawNorthMarker(painter, l, player, kConfig);
-    drawPlayerArrow(painter, l, kConfig);
-    drawReadout(painter, l, player, kConfig);
+    drawNorthMarker(painter, l, player, cfg);
+    drawPlayerArrow(painter, l, cfg);
+    drawScaleLabel(painter, l, cfg);
+    drawReadout(painter, l, player, cfg);
 }
 
 }  // namespace sn2mm

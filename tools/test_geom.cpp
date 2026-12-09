@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "ui/config.h"
 #include "ui/geom.h"
 
 namespace {
@@ -221,6 +222,58 @@ int main() {
         const double h = headingForCompass(0.0);
         const sn2mm::MarkerPlacement p = sn2mm::placeMarker(0.0, 30.0, h, 100.0, 100.0, true);
         checkNear("marker behind -> below centre", p.y, 30.0, 1e-3);
+    }
+
+    // The zoom cycle. N steps forward and must wrap from the widest stop back to
+    // the tightest; the reverse direction must wrap the other way rather than
+    // producing a negative index, which is the classic way this bug ships (it
+    // reads as "the disc suddenly draws nothing" because rangeMetres() indexes
+    // out of bounds).
+    {
+        // Four stops: 0 -> 1 -> 2 -> 3 -> 0 forward.
+        int stop = 0;
+        for (int i = 0; i < sn2mm::kZoomStopCount; ++i) {
+            stop = sn2mm::cycleZoomStop(stop, 1);
+        }
+        if (stop != 0) {
+            std::printf("FAIL %-46s got %d  want 0\n", "zoom cycles back to the first stop", stop);
+            ++g_failures;
+        }
+        // And backwards from the first stop lands on the last, not on -1.
+        const int back = sn2mm::cycleZoomStop(0, -1);
+        if (back != sn2mm::kZoomStopCount - 1) {
+            std::printf("FAIL %-46s got %d  want %d\n", "zoom wraps backwards", back,
+                        sn2mm::kZoomStopCount - 1);
+            ++g_failures;
+        }
+        // A delta larger than the table must still land somewhere legal.
+        const int big = sn2mm::cycleZoomStop(1, 9);
+        if (big < 0 || big >= sn2mm::kZoomStopCount) {
+            std::printf("FAIL %-46s got %d\n", "multi-step zoom stays in range", big);
+            ++g_failures;
+        }
+    }
+
+    // The stops must be strictly increasing: rangeMetres() is presented to the
+    // player as a distance, and a table with a dip in it would make N feel like
+    // it skipped a level. Checked here rather than trusted, because the table is
+    // the kind of thing that gets edited by hand later.
+    {
+        for (int i = 1; i < sn2mm::kZoomStopCount; ++i) {
+            if (!(sn2mm::kZoomStopsMetres[i] > sn2mm::kZoomStopsMetres[i - 1])) {
+                std::printf("FAIL %-46s at index %d\n", "zoom stops strictly increase", i);
+                ++g_failures;
+            }
+        }
+        // The first stop has to be bigger than the disc's own dot size, or the
+        // whole range collapses into a few pixels; and the last has to match the
+        // marker scanner's cull radius, or markers are scanned that no zoom can
+        // ever show.
+        sn2mm::Config cfg;
+        cfg.zoomStop = 0;
+        checkNear("tightest zoom is usable", cfg.rangeMetres(), 80.0, 1e-6);
+        cfg.zoomStop = sn2mm::kZoomStopCount - 1;
+        checkNear("widest zoom matches the 400 m cull", cfg.rangeMetres(), 400.0, 1e-6);
     }
 
     if (g_failures != 0) {

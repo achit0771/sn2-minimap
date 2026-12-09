@@ -1,14 +1,23 @@
 // markers.h - finds the beacons, vehicles and bases worth putting on the disc.
 //
-// The engine side of this is one call: UGameplayStatics::GetAllActorsOfClass.
-// It is a static function returning void, and it fills a TArray<AActor*> the
-// caller owns. Both facts were read off the shipped binary rather than assumed -
-// see NOTES.md, "标记层：为什么是 GetAllActorsOfClass 而不是 GUObjectArray".
+// Why this does not use GetAllActorsOfClass
+// -----------------------------------------
+// The first version asked the engine for five UClasses (UWEPingMarker,
+// ASN2PossessableVehicle, ASN2Trident, ASN2SubmersibleActor,
+// AUWESculpturalBaseActor) and got an empty array every time. Reading the live
+// world from outside the process settled it: all five class pointers resolve
+// correctly with the right names and a valid CDO, and *none of them has a single
+// instance*. The game does not use those classes - beacons are
+// BP_Beacon_Scannable_C, bases are a pile of BP_BaseModule_* actors, and there
+// are no vehicle instances at all until the player builds one.
 //
-// Scanning is deliberately *not* per frame. GetAllActorsOfClass walks every
-// actor in the world and allocates an array, which is affordable twice a second
-// and not affordable at 60 Hz. The render thread therefore reads a snapshot the
-// game thread publishes, never the engine.
+// So the scan walks the level's actor array directly and classifies by class
+// name, which is what the blueprint assets actually are. That needs no class
+// pointers, no TSubclassOf, and no engine-allocated array to hand back.
+//
+// Scanning is deliberately *not* per frame: it walks every actor in the world.
+// The render thread therefore reads a snapshot the game thread publishes, and
+// never touches the engine.
 #pragma once
 
 #include <atomic>
@@ -19,16 +28,16 @@
 namespace sn2mm {
 
 enum class MarkerKind : uint8_t {
-    Beacon = 0,   // AUWEPingMarker - beacons, signals, anything that pings
+    Beacon = 0,   // BP_Beacon_Scannable_C, scanner/narrative signals
     Vehicle = 1,  // Tadpole / Trident / submersibles
-    Base = 2,     // AUWESculpturalBaseActor - one actor per player base
+    Base = 2,     // one dot per base, clustered from its module actors
 };
 
 constexpr int kMarkerKindCount = 3;
 
 // Fixed capacity: a snapshot is published as one unit, so it has to have a
-// compile-time size. The disc only covers 150 m; anything near that is far more
-// than 96 points, and the scan drops the furthest when it overflows.
+// compile-time size. The disc only covers up to 400 m; anything near that is far
+// more than 96 points, and the scan drops the furthest when it overflows.
 constexpr int kMaxMarkers = 96;
 
 struct Marker {
@@ -62,8 +71,7 @@ public:
     bool init(uintptr_t moduleBase);
 
     // Rescans if `nowMs` is far enough past the previous scan. Must be called
-    // from the game thread; the class accessors it calls construct engine
-    // objects on first use.
+    // from the game thread: it reads the live object graph.
     void tick(void* world, const FVector& playerLocation, double heading, uint64_t nowMs);
 
     // The most recently published scan. Before the first one completes,
@@ -72,42 +80,25 @@ public:
     MarkerSnapshot snapshot() const;
 
 private:
-    bool resolveClasses();
-
-    // Appends every actor of `uclass` inside the cull radius, writing into
-    // `out` at `*written`. Returns how many were added.
-    int gather(void* world, void* uclass, MarkerKind kind, const FVector& origin, Marker* out,
-               int room);
+    // Appends a marker at `written`, or replaces the furthest one when the array
+    // is full, and returns the new count. Never returns more than kMaxMarkers.
+    static int publish(Marker* out, int written, const FVector& location, const FVector& origin,
+                       MarkerKind kind);
 
     uintptr_t base_ = 0;
-    // init() succeeded: every function pointer is non-null. tick() checks this
-    // before calling through them, because dllmain deliberately keeps running
-    // with the disc when the scanner cannot start.
+    // init() succeeded: the name resolver is usable. tick() checks this before
+    // walking the object graph, because dllmain deliberately keeps running with
+    // the disc when the scanner cannot start.
     bool ready_ = false;
 
-    using FnClassAccessor = void* (*)();
-    using FnGetAllActorsOfClass = void (*)(const void* worldContext, const void* uclass,
-                                           void* outArray);
-    using FnFree = void (*)(void* ptr);
-    using FnGetActorLocation = void (*)(const void* self, FVector* out);
+    // FNameEntryId -> FNameEntry*, then FNameEntry -> wchar_t[256]. Going
+    // through the engine's own accessors means the pool layout (blocks, shards,
+    // compressed ids) does not have to be reimplemented here.
+    using FnGetEntry = const void* (*)(uint32_t nameId);
+    using FnEntryGetName = void (*)(const void* self, wchar_t* out);
 
-    FnClassAccessor classPingMarker_ = nullptr;
-    FnClassAccessor classPossessableVehicle_ = nullptr;
-    FnClassAccessor classTrident_ = nullptr;
-    FnClassAccessor classSubmersibleActor_ = nullptr;
-    FnClassAccessor classSculpturalBase_ = nullptr;
-    FnGetAllActorsOfClass getAllActorsOfClass_ = nullptr;
-    FnFree free_ = nullptr;
-    FnGetActorLocation getActorLocation_ = nullptr;
-
-    // Resolved UClass pointers, cached after the first successful call. The
-    // accessors are idempotent but not free, and the classes do not change.
-    void* uclassPingMarker_ = nullptr;
-    void* uclassVehicle_ = nullptr;
-    void* uclassTrident_ = nullptr;
-    void* uclassSubmersibleActor_ = nullptr;
-    void* uclassBase_ = nullptr;
-    bool loggedClasses_ = false;
+    FnGetEntry getEntry_ = nullptr;
+    FnEntryGetName entryGetName_ = nullptr;
 
     // Double buffer: the writer fills the slot that is not published, then
     // flips `published_` with one release store. The reader only ever touches

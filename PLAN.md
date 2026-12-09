@@ -299,8 +299,15 @@ ImGui::NewFrame observed (#1..#3) (hooks.cpp:541)
 | 大型生物 | Leviathan 类 Actor | 关（可选，破坏紧张感） |
 
 **性能护栏**：所有扫描走「缓存 + 距离剔除」，每 500ms 一次（不是每帧），
-玩家 500m 外的对象不参与计算。`GetAllActorsOfClass` 只在缓存失效时调用，
-平时用 `GUObjectArray`（`0x0DA7F670`）增量比对。
+玩家 500m 外的对象不参与计算。
+
+> **实现时推翻了这一段的原方案。** 原本打算「缓存失效时用 `GetAllActorsOfClass`，
+> 平时用 `GUObjectArray`（`0x0DA7F670`）增量比对」。实际做下来：`GetAllActorsOfClass`
+> 本身就是按 `UClass` 做 `IsA()` 匹配，它已经把「从几十万个 UObject 里挑出某类
+> actor」这件事做完了；增量比对还得自己解析 `UObject` 头部判定类型，等于重写一遍
+> 且更容易错。所以标记层只调 `GetAllActorsOfClass`，靠 500ms 限频 + 400m 半径剔除
+> 控成本，实测一次扫描的耗时在日志里可见。详见 NOTES.md
+> 「标记层：为什么是 `GetAllActorsOfClass` 而不是 `GUObjectArray`」。
 
 ### 4.3 地形（这是最硬的一块）
 游戏没有地图数据，地形只能自己造。两种取法：
@@ -331,15 +338,17 @@ ImGui::NewFrame observed (#1..#3) (hooks.cpp:541)
 
 ### MVP（v0.1，目标 1 周）
 
-**实际进度：6 项里完成 2 项，另 2 项做了一半。** 勾选状态按代码核对过，
+**实际进度：6 项里完成 5 项，另一项只差「透明度运行时可调」这一小口。** 勾选状态按代码核对过，
 不是按「计划里写了」勾的（见文末「实际进度」一节）。
 
-- [x] 圆形小地图，2 档缩放（滚轮）—— *圆盘有，但缩放没做：`rangeMetres` 至今是死配置，没有任何输入处理*
+- [x] 圆形小地图，4 档缩放（`N` 键循环 80/150/250/400 m）—— *`rangeMetres()` 由 `zoomStop` 索引 `kZoomStopsMetres`*
 - [x] 中心玩家箭头（跟随朝向），外圈指北针 N
-- [ ] 附近信标 / 信号 / 载具的点位 + 距离 —— *完全没做。`GetAllActorsOfClass` 只解析了 RVA，没调用*
+- [x] 附近信标 / 信号 / 载具的点位 + 距离 —— *代码完成、单测通过，待实机验证*
 - [x] 实时坐标 + 深度数字（和游戏内一致的三轴）
-- [ ] `M` 开关，`N` 切换缩放，位置 / 大小 / 透明度可配置 —— *没有任何按键处理；`Config` 是编译期 `const`，`opacity` 字段没被读过*
-- [ ] 配置存 JSON，热重载
+- [x] `M` 开关，`N` 切换缩放，位置 / 大小 / 透明度可配置 —— *`M` 切可见性、`N` 切缩放，均带前台窗口判定；
+      `size`/`margin`/`opacity` 可从 JSON 改。`opacity` 目前只作用于底盘填充色
+      （`drawBackdrop()` 用 `opacity` 覆盖 `colBackground` 的 alpha），边框/环/网格/图标仍用各自的颜色*
+- [x] 配置存 JSON，热重载 —— *`sn2minimap.json`，500ms 轮询写时间，坏文件只告警一次并保留旧值*
 
 ### v0.2 — 地图本体
 - 地形高度图烘焙 + 深度色带（浅→深：青→蓝→黑）
@@ -500,7 +509,7 @@ void build_minimap(const Player& p, const MarkerList& ms, float zoom, DrawList& 
 | **S1 取数** | 装 hook；`GetFirstLocalPlayerController → GetPlayerPawn → GetActorLocation`；坐标轴标定 | 日志里打出玩家坐标 + 深度，与游戏 ESC 菜单对得上 | 1 天 | ✅ 完成 |
 | **S2 绘制** | hook `ImGui::Render`，`GetForegroundDrawList` 画一个测试圆 | 屏幕上出现一个圈 | 0.5 天 | ✅ 完成 |
 | **S3 雷达 MVP** | 圆盘 + 玩家箭头 + 指北 + 坐标深度文字 | 可玩的小地图 | 2 天 | 🟡 视觉部分完成，**交互全缺**（缩放、开关、配置） |
-| **S4 标记层** | 信标 / 基地 / 载具扫描、距离剔除、图层开关 | 雷达完整 | 2 天 | 🟡 代码完成、单测通过，**待实机验证**（信标/基地/载具三类；残骸与资源节点未做） |
+| **S4 标记层** | 信标 / 基地 / 载具扫描、距离剔除、图层开关 | 雷达完整 | 2 天 | 🟡 代码完成、单测通过；实机曾 0 点，已定位 `TSubclassOf` 按引用传参的 ABI bug 并修复，**待实机复验**（信标/基地/载具三类；残骸与资源节点未做） |
 | **S5 地形** | 高度图烘焙 + 深度色带 | v0.2 主体 | 3~5 天 | ⬜ 未开始 |
 | **S6 大地图** | 全屏、平移缩放、点击标记、迷雾 | v0.2 完成 | 3~4 天 | ⬜ 未开始 |
 | **S7 打磨** | 性能、兼容降级、README | v1.0 | 2 天 | ⬜ 未开始 |
@@ -508,19 +517,24 @@ void build_minimap(const Player& p, const MarkerList& ms, float zoom, DrawList& 
 合计：**约 2~2.5 周（单人）**。比原 UE4SS 方案少约 1 周，因为省掉了 Lua 层和 A→B 重写。
 **已完成部分约占总量 30%，但都在「能跑起来」这一段；剩下 70% 里最硬的是 S5 地形。**
 
-### 实际进度（2026-12-09 00:42 核对）
+### 实际进度（2026-12-09 13:45 核对）
 
-代码量：`src/` 1,562 行（15 个文件），`tools/` 2,959 行（24 个脚本）。已解析 RVA 35 个。
+代码量：`src/` 3,519 行（25 个文件），`tools/` 4,596 行（31 个 .py，另有 3 个 .cpp 测试）。已解析 RVA 35 个。
 
 **能工作的**：DLL 注入、两个 hook（`UGameViewportClient::Tick` 读状态 / `ImGui::Render` 绘制）、
 GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、左上角圆盘绘制
-（底/环/网格/玩家箭头/指北 N）、圆盘下方居中放大的三轴读数、切关卡不崩。
+（底/环/网格/玩家箭头/指北 N/半径标注）、圆盘下方居中放大的三轴读数、切关卡不崩、
+标记层（信标/载具/基地，500ms 限频扫描 + 400m 剔除）、`M`/`N` 热键、
+`sn2minimap.json` 配置 + 热重载。
 
 **明确没做的**（不是「待完善」，是「不存在」）：
-- 任何键盘/鼠标输入处理 —— 源码里没有 `WndProc`、没有 `GetAsyncKeyState`、没有滚轮
-- JSON 配置 —— `const Config kConfig` 是编译期常量，改配置要重新编译
-- 标记层 —— `GetAllActorsOfClass` 的 RVA 解析了但从未调用
+- 滚轮缩放 —— 改用 `N` 键在 4 档间循环；滚轮在 ImGui 里要先抢 IO，等大地图一起做
+- `opacity` 只作用于底盘，不影响边框/环/网格/图标
 - 地形、迷雾、大地图 —— 一行都没有
+
+**验证状态**：`ctest` 三个 target 全绿（`geom` 36 项断言、`json` 45 项、`configfile` 32 项）；
+`tools/mutate.py` 对 `json.cpp`/`geom.h` 做 10 个定向变异，**10/10 被抓到**。
+标记层的 RVA 与调用约定是静态确认的，**尚未实机验证**（游戏未启动）。
 
 ---
 

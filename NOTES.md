@@ -215,6 +215,25 @@ outY  = -ahead * scale    // 前 → 屏幕 -Y（玩家永远朝上）
 
 ## 标记层：为什么是 `GetAllActorsOfClass` 而不是 `GUObjectArray`
 
+**静态验证（2026-12-09，游戏未开）。** `tools/verify_markers.py` 把标记层用到的 8 个 RVA
+逐一对回二进制：必须落在 `.text`、必须是某个 public symbol 的**起点**（不允许「就近命中」，
+那正是地址打错 typo 却看起来很确定的原因）、`GetAllActorsOfClass` 的前导码必须和推导 ABI 时
+记下的 17 字节完全一致。8/8 通过。`GetActorLocation` 反汇编进一步坐实了约定：
+
+```
+sub  rsp,0x28
+mov  rax,[rcx+0x1c0]      ; this->RootComponent，this 在 RCX
+movups xmm0,[rax+0x220]   ; 组件的相对平移
+...
+lea  rax,[rsp]
+mov  rax,rdx              ; 出参指针在 RDX，返回它
+```
+
+即「成员函数 this 在 RCX、按值返回的 24 字节 `TVector<double>` 走 RDX 隐藏出参」，
+和 `game.h` 里 `GetActorLocation(self, out)` 的自由函数声明一致。
+`0x041A29C0` 同时挂着 `?GetActorLocation@AActor@@` 和 `?GetTargetLocation@AActor@@`——
+MSVC 的相同代码折叠，两个名字一个地址，不是打错。
+
 PLAN.md §4.2 的护栏写着「平时用 `GUObjectArray` 增量比对」。做到这一步时这条被推翻了，
 原因不是它做不到，而是它对不齐：
 
@@ -254,7 +273,10 @@ PLAN.md §4.2 的护栏写着「平时用 `GUObjectArray` 增量比对」。做�
 且它的 `_NoRegister` 变体解析不到——所以救生舱暂时不在标记层里。
 
 **登录的是类别而不是 Actor 名。** 日志只在第 1 次和每 20 次扫描时打一行
-`marker scan #N: K within 400 m`，外加一次 `marker classes: ping=... base=...` 的指针快照。
+`marker scan #N: K within 400 m (raw beacon=... base=... vehicle=... trident=... sub=...)`，
+外加一次 `marker classes: ping=... base=...` 的指针快照。`raw` 是**距离剔除之前**引擎
+返回的 actor 数，用来区分「这个类没有实例」和「有实例但都在半径外」——两者的 kept 都是 0，
+但该查的地方完全不同。见下一节。
 **部分解析失败不致死**：某个类访问器返回 null，`gather()` 跳过那一类，其余照常。
 只有全部为 null 时才 WARN 一次并停在那里——没有任何一类能查，扫描没有意义。
 这一点是刻意的：将来补丁只改掉 Trident 的名字，不该把信标和基地一起拖下线。
@@ -266,6 +288,139 @@ PLAN.md §4.2 的护栏写着「平时用 `GUObjectArray` 增量比对」。做�
 （立刻重扫，不用等上一关剩下的半秒）。清空走的是同一套双缓冲：先翻 `writeIndex_`，
 再清新槽，再发布。
 
+## 标记层为什么一个点都扫不出来：`TSubclassOf` 是按引用传的
+
+实机跑了 9320 次扫描，每次 `0 within 400 m`，不崩、不报错、五个类指针全非空。
+三件事叠在一起看着像「游戏里就是没有这些 actor」，实际上是我们调错了。
+
+**先排除掉的嫌疑。** `tools/probe_actors.py` 从进程外只读遍历
+`UWorld+0x30 PersistentLevel` 和 `UWorld+0x1C8 Levels`，把 218 个 streamed level 里
+**22,777 个能读到类的 actor** 全按类聚合，那五个扫描类命中数**都是 0**。
+`tools/probe_objects.py` 再遍历 `GUObjectArray` 的 300,529 个活对象，
+五个类**各只有 1 个实例**——就是 CDO（class default object）。
+所以第一层结论是对的：**这几类在当前世界里确实没有实例**，`GetAllActorsOfClass`
+本身没坏、world 没传错、扫描频率也没问题。问题出在更深一层，而且两层都得修。
+
+**`GetAllActorsOfClass` 的原型对，但传参方式错了。** 修饰名
+`...SAXPEBVUObject@@V?$TSubclassOf@VAActor@@@@AEAV?$TArray@PEAVAActor@@...@Z`
+确实说第二参是 `TSubclassOf<AActor>` **按值**（8 字节，RCX/RDX/R8 三个寄存器）。
+但函数体不信这个：`0x1446D43BD` 把 RDX 存进 `%r14`，紧接着
+`0x1446D450F` 就是 `mov (%r14),%rbx` —— **解引用**。之后 `0x1446D4551`
+又一次 `cmpq $0x0,(%r14)` 重读同一个位置。8 字节的结构体按值传，进门不该解引用。
+
+真正的判据是调用点。`tools/find_callers.py` 扫出 28 个 `call`，取第一个
+`0x144700675` 看上游：
+
+```
+144700668:  mov 0x68(%rsp),%rcx     # world context
+14470066d:  lea 0x20(%rsp),%rdx     # <-- 类的地址，不是类
+144700672:  mov %rsi,%r8            # TArray<AActor*>&
+144700675:  call 0x1446d4370
+```
+
+`lea` 而不是 `mov`。调用方把**存放类指针的栈槽地址**放进 RDX。
+所以 `TSubclassOf` 在这份二进制里是按引用走的，声明成 `const void*` 直接传
+`UClass*`，引擎就会把类对象自己的 vtable 指针当成 `UClass*` 用：
+非空 → 不早退 → 后面所有比较都是垃圾 → **返回空数组且绝不崩溃**。
+和实测的「0 点、无异常」严丝合缝。
+
+修法是让类值先落到内存里再传地址（`markers.cpp` 的 `gather()`）：
+
+```cpp
+const void* cls = uclass;
+getAllActorsOfClass_(world, &cls, &actors);
+```
+
+**顺带补了区分两种 0 的日志。** 原来的 `marker scan #N: 0 within 400 m`
+把「这个类没有实例」（raw=0）和「有实例但都在剔除半径外」（raw>0, kept=0）
+印成同一句话，正是这次多绕了一圈的原因。现在每行带 `raw beacon= base= vehicle=
+trident= sub=`，下次一看就知道该查类名还是该查半径。
+
+**教训。** 修饰名给的是源码层的签名，编译器可以对它做 ABI 上的改动（这里是
+`TSubclassOf` 的隐式引用传递）。**能当证据的只有调用点的指令。**
+以后凡是给引擎函数写函数指针，先 `find_callers.py` 看一个真实调用方怎么摆寄存器，
+再写 `using`。`verify_markers.py` 当时核对了前导码和 `GetActorLocation` 的
+RCX/RDX 约定（那条是对的），唯独没核这一条。
+
+## 根因：不是传参，是那五个类根本没有实例
+
+上一节把 `TSubclassOf` 按引用传修的修法是对的，代码也确实是照着改的，但**修完之后
+仍然一个点都没有**。因为那个 bug 只是让「查询本身返回空」，而**即使查询正常，结果也是
+空**——五个 UClass 在当前世界里各只有 1 个实例，就是 CDO。
+
+真正确凿的证据来自进程外普查（`tools/probe_marker_pick.py`，只读）：
+
+| 类 | 实例数 |
+|---|---|
+| `UWEPingMarker` / `ASN2PossessableVehicle` / `ASN2Trident` / `ASN2SubmersibleActor` / `AUWESculpturalBaseActor` | 0（各只有一个 CDO） |
+| `BP_Beacon_Scannable_C` | 7 |
+| `BP_ScannerStationSignal_C` | 54 |
+| `BP_NarrativeSignal_C` | 28 |
+| `BP_BaseModule_PlatformCenter_01a_C` 等基地模块 | 528（37 个类） |
+
+**游戏用的不是那几个 C++ 类，是蓝图类**：信标是 `BP_Beacon_Scannable_C`，基地是一堆
+`BP_BaseModule_*`/`BP_BaseRoom_*` 模块拼出来的，救生舱是 `BP_StaticLifepod_Surface_C`。
+而且世界里**一个载具实例都没有**（玩家没造之前就不存在），所以载具类名规则只能先按
+`tadpole/trident/submersible/vehicle` 猜着写。
+
+### 改法：不走类查询，直接走 actor 数组，按类名分类
+
+`src/game/markers.cpp` 重写后不再调 `GetAllActorsOfClass`，改为遍历
+`UWorld+0x1C8 Levels[] → ULevel+0xA0 Actors[]`，每个 actor 读 `+0x10` 拿 UClass、
+`+0x18` 拿 FNameEntryId、`+0x1C0` 拿 RootComponent、`root+0x200+0x20` 拿世界坐标
+（`FTransform` 在这版是 large-world-coordinates，`FQuat<double>` 占 32 字节，
+translation 在 `+0x20`，读 `+0x10` 会得到 denormal）。
+
+类名→kind 用 2048 槽线性探测表缓存（**每个类只解一次名字**，不是每个 actor 一次）。
+名字靠新加的两个符号解：
+
+- `RVA_FName_GetEntry` = `?GetEntry@FName@@SAPEBUFNameEntry@@UFNameEntryId@@@Z` = `0x015CE370`
+- `RVA_FNameEntry_GetName` = `?GetName@FNameEntry@@QEBAXAEAY0EAA@_W@Z` = `0x015D11F0`
+
+**一个必须写下来的坑：名字要从 `cls + 0x18` 读，不是 `actor + 0x18`。**
+actor 自己的 FName 是实例标签（`BP_Beacon_Scannable_C_3`），带 `_数字` 后缀，
+看起来很像对的、实际会把分类表打歪。第一版就是这么写的，靠
+`tools/simulate_scan.py` 与 C++ 逐行对照才发现。
+
+### 别的几处同类修正
+
+- **数组满时的越界**：旧的 `gather()` 在 `written == room` 时仍 `return written`，
+  调用方 `total += ...` 之后 `total` 就超过 `kMaxMarkers`，下一次 `out + total` 越界。
+  现在 `publish()` 数组满时**替换最远的那个**并返回原 count，永不超容量——按数组顺序
+  截断会把 20 米外的信标丢掉、留下 300 米外的基地。
+- **聚类按种子不按质心**：基地模块用「离种子 40 m 内」归并，而不是「离当前质心 40 m」。
+  质心会随加入的模块移动，一堵长墙会慢慢把质心拖过海床、吞掉隔壁基地。
+  聚类还按 kind 分开，否则挨着基地的残骸内部件会被并进基地、把基地的点拖走。
+- **噪声收紧**：救生舱里的床/储物柜/灯/制造机/终端都带 `lifepod` 字样且都挤在几米内，
+  会把真正的那一个点埋掉，全部排除；残骸的 6 个内部件聚成 1 个点，不然是 6 个重叠环。
+
+### 配置文件的往返 bug
+
+`sn2minimap.json` 第 49 行报 `unsupported value`。原因是**写出去的和读回来的不是同一种语法**：
+`configfile.cpp` 的 `appendColour()` 用 `appendKey()` 写 `"colBackground": #080A10D0,`
+（裸的十六进制、不带引号），而 `json.cpp` 只认 JSON 的值类型。
+模组给自己写的模板文件，自己读不回来——用户改的颜色下次启动会**静默退回默认值**。
+现在解析器接受裸 `#RRGGBB`/`#RRGGBBAA`，存成字符串（正是颜色读取方期望的类型），
+位数不对或非十六进制仍然报错。`tools/test_json.cpp` 补了对应断言。
+
+### 验证方式（DLL 被游戏占用时也能验）
+
+`tools/simulate_scan.py` 用 Python 逐行复现 `markers.cpp` 的算法，读同一份进程内存，
+打印圆盘会画出的点。实测（pid 29900，玩家 `(-3372.0, 4332.3, 2.6)` m）：
+
+```
+raw counts: {'base': 458, 'beacon': 98}
+clusters: 8  (bases=7, wrecks=1)
+markers published: 56 / 96
+  beacon       2.1 m   ( -337189.8,   433406.9,     144.4)
+  beacon      74.8 m   ( -332771.8,   439177.4,    -756.0)
+  base        81.3 m   ( -332558.4,   439819.0,    -818.2)
+  ...
+```
+
+有了这个，改分类规则不必每次重开游戏：先 `tools/check_classify.py` 拿 356 个真实类名
+过一遍规则，再 `simulate_scan.py` 看坐标，最后才构建部署。
+
 ## 下次开工的顺序
 
 1. ~~静止帧标定北向~~ —— 已由行走实测确认 `-Y`，开关已删。
@@ -273,8 +428,76 @@ PLAN.md §4.2 的护栏写着「平时用 `GUObjectArray` 增量比对」。做�
 3. ~~进游戏复核圆盘~~ —— 已在 build 142521 上实测，见上一节：321.0° 与预测一致。
    若要再验，转几个方向各截一张，`measure_north.py <图> <罗盘度>` 逐张对。
 4. ~~坐标行加上「朝向」或「已走距离」之类更有用的字段~~ —— 已加 `HDG` 行（罗盘度数 + 16 方位名），见上一节。
-5. ~~标记层（信标、救生舱、基地）~~ —— 代码与单测完成（`src/game/markers.cpp`），**待实机验证**：
-   站到信标旁边看点位是否对得上、远处信标是否落在圆盘边缘、基地是否只出一个点。
-   注意救生舱暂无 actor 类，见上一节末尾。
-6. 之后是地形（PLAN.md §4.3 的 T1 方案：读 `LandscapeComponent` 高度图）。
+5. ~~标记层（信标、救生舱、基地）~~ —— 第二轮重写完成，见上一节。
+   不再查 UClass，改为遍历 actor 数组按**蓝图类名**分类。`simulate_scan.py` 在真实
+   进程内存上验证过（96 个点里发布 56 个），三个单测全过。
+   实机已验证：`marker scan #11040: 59 shown, 59 in range within 400 m
+   (actors=19916 rawBeacons=99 basePieces=459 bases=8 rawVehicles=7 vehicles=1 classes=380)`。
+
+   载具类名是猜的（`tadpole`/`trident`/`submersible`/`vehicle`），当前世界 0 个实例，
+   造一艘才知道对不对。救生舱同理（`BP_StaticLifepod_Surface_C`，未实测）。
+
+6. **插件化改造（进行中）** —— 已从 `tbs.dll` 代理迁到 SN2Loader 插件：
+   - `build/sn2-minimap.dll`（374272 B）+ 仓库根 `mod.json`
+   - 部署目标改为 `mods/sn2-minimap/`（`tools/deploy.py`，双击 `deploy.bat` 亦可）
+   - `tbs.dll` 代理、自带 MinHook、`smoke_test` 全部移除
+   - **待验证**：重启游戏后 `logs\loader.log` 应出现插件加载记录，
+     `mods/sn2-minimap/sn2minimap.log` 应出现 `plugin ready`
+   - 上一轮踩过的坑：`dwmapi.dll` 和 `mods/` 都落在游戏启动**之后**，
+     加载器一次都没跑起来 —— 部署完必须确认游戏是重新启动的，不是旧进程
+
+7. 之后是地形（PLAN.md §4.3 的 T1 方案：读 `LandscapeComponent` 高度图）。
+
+## 截图工具必须先声明 DPI 感知
+
+`tools/capture_window.py` 原来不调 `SetProcessDpiAwareness`，于是在 150% 缩放的
+Windows 上 `GetWindowRect` 报的是**虚拟化**坐标（1707x1067），而游戏实际跑在
+2560x1600 —— `ImageGrab` 只截到屏幕左上角那 1707x1067 个**物理**像素。
+
+后果是**右/下边缘锚定的 UI 完全拍不到**，看起来像「圆盘消失了」。查这个坑花了
+一整轮：先怀疑 `painter.width()` 算错、把 `anchorRight` 改成 false 才发现圆盘好
+好的在左上角，这才反推到是截图范围的问题。
+
+现在脚本开头就调 `shcore.SetProcessDpiAwareness(2)`（回退 `user32.SetProcessDPIAware`），
+`GetWindowRect` 报 2560x1600，截全屏正常。**以后凡是「UI 不见了」先量一下
+`capture_full.png` 的尺寸是否等于 `GetSystemMetrics`**。
+
+同时记下判定滤镜：`windows-dev` 这轮**不要**给圆盘加顶部留白 —— 我一度加了
+`topMargin=72` 躲游戏自带的 `GPU/CPU/延迟` 状态条，用户明确说「可以不需要留白」，
+已回退（`Config` 里没有 `topMargin` 字段，`layoutFor` 用 `r + cfg.margin`）。
+
+## 部署时间必须早于进程启动，而不是「文件在就行」
+
+插件版排查了一个假问题：游戏里确实出现了 59 个标记黄点，于是判断「标记层跑起来了」。
+其实那是**旧 `tbs.dll` 代理版**画的。
+
+判据是进程启动时刻 vs 文件落盘时刻：
+
+```
+游戏进程 PID 3080 启动于 19:59:13
+dwmapi.dll（加载器）   21:00 落盘   <- 晚于启动
+mods/（两个插件）      20:54 落盘   <- 晚于启动
+logs/、config/         21:00 建目录，至今为空
+```
+
+`logs/` 空是决定性证据：加载器只要跑过就一定会写 `loader.log`。文件都在、游戏也在跑、
+功能也看得见，但加载器从未加载。用 `Get-Process -Id <pid> | Select -ExpandProperty
+Modules` 直接看已映射模块更快：那一刻 `dwmapi.dll` 的 `FileName` 是
+`C:\windows\SYSTEM32\dwmapi.dll`（系统正版），不是游戏目录里那份代理。
+
+**以后验证部署：先比 `(Get-Process).StartTime` 与目标文件的 `LastWriteTime`，再比
+模块列表里的 `FileName`。** 只看「文件存在」和「功能有反应」会得出相反结论。
+
+顺带两条清理规矩：
+- 旧代理版的 `sn2minimap.json` 留在游戏根目录会被误当成现在生效的配置。插件版读的是
+  `mods\sn2-minimap\sn2minimap.json`，根目录那份是孤儿，删掉。
+- `tbs.dll` 被旧进程锁住时 `mv` 成 `tbs.dll.old` 可行、`rm` 不行。但**新版本根本不需
+  要它**，所以正确的修法是删掉而不是改名留着。
+
+## 标签聚类
+
+`minimap.cpp` 的标签 pass 里加了一层聚类：已经放过标签的**锚点**（`slot.x/slot.y`，
+不是被挪动后的文字框）距离小于 `kClusterPixels = 14.0f` 就跳过。原因是一艘蝌蚪号
+带底盘会出 4 个几乎同点的标记，各印一个 `16m/15m/15m/13m`，在盘心叠成一梯子。
+按距离升序排列后「先到先得」正好留下最近的、也就是玩家真正在看的那个数。
 

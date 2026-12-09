@@ -6,16 +6,103 @@
 
 namespace sn2mm {
 
+// Zoom stops, in metres from the centre to the rim. These are the values the
+// player cycles with N; there is deliberately no free-form scaling, because a
+// disc whose range you cannot name is one you cannot read a distance off.
+//
+// The widest stop is also the marker scanner's cull radius (see markers.cpp):
+// a marker further out than the widest zoom would be invisible at every stop,
+// so scanning past it is wasted work. Growing this table means growing that
+// radius too.
+inline constexpr float kZoomStopsMetres[] = {80.0f, 150.0f, 250.0f, 400.0f};
+inline constexpr int kZoomStopCount = 4;
+
+// Next stop index, wrapping at both ends. Lives here rather than in the input
+// code because it is the one piece of the zoom with an off-by-one to get wrong,
+// and here it can be unit tested without a window or a keyboard.
+inline int cycleZoomStop(int current, int delta) {
+    int stop = current + delta;
+    // Wrap, not clamp: N is a cycle, and a player who overshoots the widest stop
+    // expects to come back round to the tightest one rather than hit an
+    // invisible wall. The modulo is written by hand because a negative dividend
+    // would otherwise return a negative result in C++.
+    stop %= kZoomStopCount;
+    if (stop < 0) {
+        stop += kZoomStopCount;
+    }
+    return stop;
+}
+
+// Colours in the JSON file are written the way a person thinks of a colour -
+// "#RRGGBB" or "#RRGGBBAA", alpha last - and converted here into the
+// 0xAABBGGRR that ImGui's packed formats expect. Keeping the two orders apart
+// in the file is the whole point: a hex literal pasted straight into the source
+// is where the blue/red swap bugs come from.
+inline uint32_t nibbleOf(char c) {
+    if (c >= '0' && c <= '9') return static_cast<uint32_t>(c - '0');
+    if (c >= 'a' && c <= 'f') return static_cast<uint32_t>(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return static_cast<uint32_t>(c - 'A' + 10);
+    return 0xFFFFFFFFu;
+}
+
+inline bool parseColourHex(const char* text, uint32_t* out) {
+    if (text == nullptr || out == nullptr) return false;
+    if (text[0] == '#') ++text;
+    char digits[8] = {0};
+    int n = 0;
+    for (; text[n] != '\0'; ++n) {
+        if (n >= 8) return false;
+        if (nibbleOf(text[n]) == 0xFFFFFFFFu) return false;
+        digits[n] = text[n];
+    }
+    if (n != 6 && n != 8) return false;
+
+    const uint32_t r = (nibbleOf(digits[0]) << 4) | nibbleOf(digits[1]);
+    const uint32_t g = (nibbleOf(digits[2]) << 4) | nibbleOf(digits[3]);
+    const uint32_t b = (nibbleOf(digits[4]) << 4) | nibbleOf(digits[5]);
+    const uint32_t a = (n == 8) ? ((nibbleOf(digits[6]) << 4) | nibbleOf(digits[7])) : 0xFFu;
+    *out = (a << 24) | (b << 16) | (g << 8) | r;
+    return true;
+}
+
+// The inverse, for writing the template file. Bytes in, hex out, alpha last.
+inline void formatColourHex(uint32_t colour, char* out, int capacity) {
+    static const char kDigits[] = "0123456789ABCDEF";
+    if (out == nullptr || capacity < 10) return;
+    const uint32_t a = (colour >> 24) & 0xFFu;
+    const uint32_t b = (colour >> 16) & 0xFFu;
+    const uint32_t g = (colour >> 8) & 0xFFu;
+    const uint32_t r = colour & 0xFFu;
+    const uint32_t order[4] = {r, g, b, a};
+    out[0] = '#';
+    for (int i = 0; i < 4; ++i) {
+        out[1 + i * 2] = kDigits[(order[i] >> 4) & 0xF];
+        out[2 + i * 2] = kDigits[order[i] & 0xF];
+    }
+    out[9] = '\0';
+}
+
 struct Config {
     // --- layout ---------------------------------------------------------
-    float size = 220.0f;      // diameter of the minimap disc, pixels
+    float size = 320.0f;      // diameter of the minimap disc, pixels
     float margin = 16.0f;     // distance from the screen edge
+    // Top-right rather than top-left: the game's own HUD runs along the bottom
+    // (hotbar bottom-centre, status bottom-right) and the objectives panel sits
+    // top-left, so top-right is the corner nothing else wants.
+    bool anchorRight = true;
     float opacity = 0.85f;    // background alpha, 0..1
 
+    // M hides the whole overlay. Kept in the config rather than in the input
+    // code so the drawing code has one place to ask "should I draw at all".
+    bool visible = true;
+
     // --- scale ----------------------------------------------------------
-    // World centimetres covered by the radius of the disc. 150 m means
-    // anything further than 150 m is off the edge.
-    float rangeMetres = 150.0f;
+    // Index into kZoomStopsMetres. The rim of the disc is this many metres from
+    // the centre; anything beyond it is clamped to the rim (or dropped, see
+    // clampMarkersToRim).
+    int zoomStop = 1;
+
+    float rangeMetres() const { return kZoomStopsMetres[zoomStop]; }
 
     // --- elements -------------------------------------------------------
     bool showGrid = true;

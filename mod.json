@@ -1,0 +1,11 @@
+{
+  "id": "sn2-minimap",
+  "name": "SN2 Minimap",
+  "version": "0.4.0",
+  "abi": 1,
+  "compiler": "mingw-w64",
+  "crt": "ucrt",
+  "arch": "x64",
+  "entry": "SN2_PluginEntry",
+  "dll": "sn2-minimap.dll"
+}

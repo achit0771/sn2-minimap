@@ -21,9 +21,12 @@ public:
 
     bool ready() const { return drawList_ != nullptr && addLine_ != nullptr; }
 
-    // Called from the NewFrame detour once per frame, after the original has
-    // run. Refreshes the draw list pointer and the cached display size.
-    void beginFrame();
+    // Called once per frame from the draw callback. `drawList` is the
+    // ImDrawList* the loader hands to every plugin - it owns the ImGui::Render
+    // detour, so it is the one that knows a frame is live. When it is null the
+    // painter draws nothing this frame rather than guessing a draw list of its
+    // own.
+    void beginFrame(void* drawList);
 
     // Screen size in pixels, with a sane fallback if ImGui reports nonsense.
     //

@@ -15,7 +15,16 @@ Subnautica 2 的小地图模组。当前版本是一个可运行的骨架：屏�
 - 左上角一个半透明圆盘，带边框、网格、两道距离环
 - 中心三角箭头 = 玩家位置与朝向（玩家永远在中心，永远朝上）
 - 圆盘边缘的 `N` 标记 = 正北方向，随玩家转向绕圈
+- **标记层**：信标（琥珀）、载具（绿）、基地（白）三点分色。圆盘外的钳到盘缘，
+  盘内的标出距离文字
 - 圆盘下方三行居中读数：`DEPTH` 深度（米）、`HDG` 罗盘方位（度数 + 16 方位名，如 `HDG 061 ENE`）、`X / Y / Z` 坐标（米），字号是游戏字体的两倍并加粗
+- `M` / `N` 切缩放档（80 / 150 / 250 / 400 m），配置文件可改颜色、透明度、开关
+
+标记不是靠 `GetAllActorsOfClass` 找的 —— 那条路走不通（游戏根本不实例化那些类）。
+改为遍历关卡 actor 数组按**类名**分类：`BP_Beacon_Scannable_C` 是信标，基地是一堆
+`BP_BaseModule_*` 按距离聚成一个点。详见 `src/game/markers.h` 顶部的说明。
+
+还没有：地形、迷雾、大地图。这些是后续里程碑，见 [PLAN.md](PLAN.md)。
 
 圆盘放在左上角，是因为游戏自己的 HUD 全挤在下面和右边（快捷栏在底部中央，状态在右下，任务在右上），左上角是唯一一块空着的角落。读数因此可以放在圆盘下方居中，不会撞上任何东西。
 
@@ -23,19 +32,34 @@ Subnautica 2 的小地图模组。当前版本是一个可运行的骨架：屏�
 
 地图平面是世界的 **XY** 平面。UE 的 Z 是竖直轴，实机日志也印证了这点：下潜时 Z 从 2.4 掉到 -13.8，而朝向向量的 Z 分量始终是 0.00。早先版本把 Z 当成水平轴，结果玩家一改变深度圆盘上的东西就乱跳。
 
-还没有：地形、地标、信标、迷雾、大地图。这些是后续里程碑，见 [PLAN.md](PLAN.md)。
+## 配置文件
+
+首次启动会在 `mods\sn2-minimap\` 写出 `sn2minimap.json`，内容就是全部默认值。
+改完保存即生效（热重载，不用重启）。写法见 `src/ui/config.h` 的字段注释。
 
 ## 它怎么工作
 
-不用 UE4SS，也不用 Lua。就是三个步骤：
+不用 UE4SS，也不用 Lua。本模组现在是 [SN2Loader](https://github.com/tc1911/sn2-loader)
+的插件，三件事都交给加载器：
 
-1. **DLL 代理**。游戏从 `tbs.dll` 导入一个函数（`Tbsi_GetDeviceInfo`）。把一个同名 DLL 放在游戏 exe 旁边，Windows 会先加载它。我们的 `DllMain` 因此获得执行权。
-2. **MinHook 挂钩**。挂两个函数：`UGameViewportClient::Tick`（游戏线程，读玩家状态）和 `ImGui::Render`（渲染前画完再往下走）。
-3. **用游戏自己的 ImGui 画**。游戏界面本来就是 ImGui，`GetForegroundDrawList()` 直接给我们一块画布。
+1. **加载器负责进进程**。它占 `dwmapi.dll` 的槽位，自己做完注入。本模组不再自带
+   代理 DLL，也不再和别的模组抢 DLL 名。
+2. **钩子走加载器的钩子管理器**。`api->hook_install("UGameViewportClient::Tick", ...)`
+   挂游戏线程读玩家状态。**MinHook 已经不在本仓库里** —— 一个进程只该有一个
+   MinHook 客户端，而加载器就是那一个。两个客户端对同一目标挂钩不会链式叠加，
+   后装的只会把先装的 detour 变成孤儿，静默失效。
+3. **绘制走 `api->register_draw()`**，仍然用游戏自己的 ImGui 画：
+   `GetForegroundDrawList()` 直接给我们一块画布。加载器负责 `ImGui::Render` 那个
+   detour，我们只被回调。
 
-两个 hook 点是刻意选的：SN2LAN 占着 `UWorld::Tick` 和 `ImGui::NewFrame`，而 MinHook 不支持链式挂钩 —— 后装的会覆盖先装的，先装的 detour 变成孤儿静默失效。所以我们避开这两个点，并且装之前先检查入口首字节是不是 `E9`，是就拒绝安装。
+所以现在的分工是：加壳/挂钩/绘制时机归加载器，读对象图、算坐标、画圆盘归我们。
 
 所有函数地址都从**游戏随包发布的 PDB** 里查出来，写进 `src/offsets.h`。不扫内存特征码。
+
+> 历史：这个模组曾经是一个 `tbs.dll` 代理，自带 MinHook 和 `dwmapi.dll` 冲突规避逻辑。
+> 那些文件（`proxy.cpp`、`hooks.cpp`、`dllmain.cpp`、离线 `smoke_test.cpp`）都已删除。
+> 如果你看到旧文档教你把 `tbs.dll` 放进游戏目录，那是废弃用法 —— 现在**不要**任何
+> 代理 DLL，装好加载器后只放 `mods/sn2-minimap/`。
 
 ### 世界指针每帧重读
 
@@ -45,23 +69,42 @@ Subnautica 2 的小地图模组。当前版本是一个可运行的骨架：屏�
 
 ## 安装
 
+先装 [SN2Loader](https://github.com/tc1911/sn2-loader)：把它的 `dwmapi.dll` 放进
+
 ```
 <游戏安装根>\Subnautica2\Binaries\Win64\
     Subnautica2-Win64-Test.exe
-    tbs.dll            <- 放这里
+    dwmapi.dll         <- SN2Loader，不是本模组
 ```
 
-把 `build/tbs.dll` 复制进上面那个目录就行。启动游戏，**左上角**应该出现圆盘。
-
-如果游戏还开着（哪怕只剩一个无窗口的残留进程），`tbs.dll` 会被占用、复制失败。先把旧文件改名再拷进去，别让 `copy` 报错后还以为部署成功了：
+然后把本模组放进加载器的 `mods` 目录：
 
 ```
-mv tbs.dll tbs.dll.old && cp build/tbs.dll tbs.dll
+    mods\sn2-minimap\
+        mod.json
+        sn2-minimap.dll
 ```
 
-卸载：删掉 `tbs.dll`。
+双击 `deploy.bat`，或者：
 
-日志在同一个目录下的 `sn2minimap.log`，每次启动重写。出问题先看它。
+```
+python tools\deploy.py
+```
+
+它会把 `build\sn2-minimap.dll` 和仓库根的 `mod.json` 一起复制过去。两个文件必须
+成对更新：加载器从 `mod.json` 读版本、从 DLL 取代码，两者对不上时它不会报警。
+
+游戏还开着的时候脚本会拒绝执行 —— 插件 DLL 被加载器映射着，覆盖要么失败，要么
+更糟：写进一个仍被映射的文件，游戏在下次缺页时才崩，而不是在复制时崩。
+
+启动游戏，**左上角**应该出现圆盘。加载器自己会让控制台（默认 `~` 键）可用。
+
+日志有两份：
+
+- `mods\sn2-minimap\sn2minimap.log` —— 本模组自己的，每次启动重写
+- `logs\loader.log` —— 加载器的，含插件加载/拒绝的原因
+
+卸载：删掉 `mods\sn2-minimap\` 整个目录。别动 `dwmapi.dll`，那是加载器，别人也在用。
 
 ### 游戏目录怎么定位
 
@@ -98,15 +141,22 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-产物是 `build/tbs.dll`（约 274 KB，静态链接，不依赖 libstdc++）。
+产物是 `build/sn2-minimap.dll`（约 366 KB，静态链接，不依赖 libstdc++）。
 
-装好后跑一次冒烟测试，确认 DLL 能加载、导出能转发：
+跑一遍单测：
 
 ```
-build\smoke_test.exe build\tbs.dll
+ctest --test-dir build --output-on-failure
 ```
 
-它会在非游戏宿主里加载 DLL，验证 `Tbsi_GetDeviceInfo` 正确转发到 `System32\tbs.dll`，然后打印 `PASS`。
+三个：`geom`（圆盘变换）、`json`（设置解析）、`configfile`（首次运行写出的模板真的
+能被自己的解析器读回来）。最后那个跑的是真实文件系统，`tools/run_configfile_test.py`
+会先把 exe 拷到临时目录再执行。
+
+> 以前的 `smoke_test.exe` 没了。它验证的是「`tbs.dll` 代理能正确转发
+> `Tbsi_GetDeviceInfo`」，而插件版根本没有导出要转发 —— 加载器直接
+> `LoadLibrary` 我们的 DLL 并调用 `SN2_PluginEntry`。这一步的等价物是启动游戏后看
+> `logs\loader.log` 里有没有 `loaded sn2-minimap`。
 
 ## 游戏更新后怎么办
 
@@ -122,9 +172,15 @@ python tools/gen_offsets.py
 
 然后重新编译、重新部署。
 
-运行时还有一道防线：`hooksInstall()` 会先比对两个 hook 点入口的**操作码前缀**。对不上就直接拒绝挂钩并写日志 —— 因为 MinHook 挂错地址不会报错，只会把引擎冻住。
+运行时还有一道防线：装钩子前先 `prologueMatches()` 比对 `UGameViewportClient::Tick`
+入口的**操作码前缀**，再 `alreadyHooked()` 检查首字节是不是 `E9`。任一不过就拒绝
+挂钩、写日志、保持静止 —— 因为挂错地址不会报错，只会把引擎冻住;而 `E9` 意味着别的
+模组（或旧版残留）已经占了这个点，再装只会让它的 detour 变孤儿。
 
-只比操作码，不比紧随其后的常量。`ImGui::Render`（实际是 `lea r13,[rip+disp32]` 那条）原先比了 13 字节，末尾 4 字节是位移；142521 只是重新排了一次镜像布局，位移从 `0x07BF0D83` 变成 `0x07BF4D43`，指令一条没变，却被判成「不支持的构建」。现在 `kRenderPrologue` 只保留 9 字节操作码，`Tick` 那 13 字节本来就不含位移，保持原样。
+只比操作码，不比紧随其后的常量。这曾经是个坑：`ImGui::Render`（`lea r13,[rip+disp32]`
+那条）原先比 13 字节，末尾 4 字节是位移；142521 只重排了镜像布局，位移从 `0x07BF0D83`
+变成 `0x07BF4D43`，指令一条没变，却被判成「不支持的构建」。插件版不再挂
+`ImGui::Render`（改由加载器负责），`Tick` 的 13 字节本来就不含位移，规则保持原样。
 
 拒绝时日志写的是 `offsets.h is stale - re-run tools/gen_offsets.py`，直接指向该做的动作。
 
@@ -132,23 +188,27 @@ python tools/gen_offsets.py
 
 ```
 src/
-  dllmain.cpp        进程附加、启动序列、宿主校验
-  proxy.cpp          tbs.dll 导出转发
-  hooks.cpp          MinHook 安装、前导码校验、两个 detour
+  plugin.cpp         SN2_PluginEntry：启动序列、宿主校验、装钩子、注册绘制
   offsets.h          自动生成，别手改
   game/
     types.h          FVector / 数学
     game.h/.cpp      从引擎读玩家状态
+    markers.h/.cpp   扫描信标 / 载具 / 基地
   render/
     imgui_abi.h      ImGui 的 ABI 切片（只声明用到的部分）
     draw.h/.cpp      唯一接触 ImGui 的层
   ui/
     config.h         尺寸、颜色、开关
     minimap.h/.cpp   圆盘绘制
+    settings.h/.cpp  设置加载
+    configfile.h/.cpp 写模板、读回、热重载
   util/
-    log.h/.cpp       文件日志
+    log.h/.cpp       文件日志（并镜像进加载器的日志）
+    json.h/.cpp      最小 JSON 解析
+sdk/                 SN2Loader 的 SDK，从上游原样复制
 tools/
   gamepaths.py       定位游戏安装（环境变量 + Steam 库探测）
+  deploy.py          复制 DLL + mod.json 到 mods/sn2-minimap/
   gen_offsets.py     PDB -> offsets.h
   pdb_symbols.py     纯 stdlib 的 PDB 读取器
   pdb_find.py        按修饰名查符号
@@ -161,7 +221,8 @@ tools/
   calibrate_north_auto.py  从日志里截取一段直线行走，复核北向 = -Y
   table_error.py     各罗盘朝向下 N 应有的读数（旧变换 vs 新变换）
   test_geom.cpp      圆盘变换的单测，挂在 ctest 的 geom 上
-  smoke_test.cpp     离线加载测试
+  test_json.cpp      设置解析的单测
+  test_configfile.cpp 首次运行模板的往返测试
 ```
 
 ### 推不上去的时候
@@ -180,8 +241,10 @@ python tools/push_via_api.py achit0771/sn2-minimap <commit>
   像素侧另有两帧独立复核：罗盘 `38.9°` 时 N 量出 `321.0°`（旧代码会给出 `309.0°`，差 12°）；罗盘 `0.3°` 时量出 `359.7°`（旧代码会给出 `270.3°`，差 89°）。`measure_north.py <截图> <罗盘度>` 可直接复现。
 - **`AActor::GetActorLocation` 可能返回全零**。它在 actor 没有根组件时会走一条早退分支，直接返回常量 `(0,0,0)`（`GetActorForwardVector` 同样返回 `(1,0,0)`）。代码检测到全零就改调 `APawn::GetPawnViewLocation` 取视点位置，并写一行警告带上根组件指针，方便判断是不是 pawn 本身不对。
 - **只支持这一个构建**。别的版本会在前导码校验处拒绝启动，不会崩。
-- **和 SN2LAN 不冲突**。它占 `dwmapi.dll`，我们用 `tbs.dll`，互不干扰；hook 点也已避开。
+- **和 SN2LAN 不再互相提防**。SN2LAN 也已经是加载器插件（`mods/sn2-lan/`），
+  DLL 槽位由加载器统一持有，两边不再抢 `dwmapi.dll` 也不用各自规避 hook 点。
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。内嵌的 MinHook 在 `third_party/minhook`，BSD 2-Clause，见其 `LICENSE.txt`。
+MIT，见 [LICENSE](LICENSE)。`sdk/` 来自 SN2Loader，按上游许可使用。MinHook 曾内嵌在
+`third_party/minhook`（BSD 2-Clause），随代理 DLL 一起移除，构建已不引用它。

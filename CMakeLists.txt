@@ -1,15 +1,20 @@
 cmake_minimum_required(VERSION 3.20)
 project(sn2minimap LANGUAGES C CXX)
 
-# Standalone MinGW-w64 build. No Unreal, no MSVC, no external dependencies
-# beyond the vendored MinHook.
+# SN2Loader plugin build. No Unreal, no MSVC, no vendored dependencies: the
+# loader's SDK supplies the entry point, the hook manager and the draw callback
+# (see sdk/, copied verbatim from tc1911/sn2-loader).
 #
 #   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build
 #
-# Output: build/tbs.dll, which is dropped next to Subnautica2-Win64-Test.exe.
+# Output: build/sn2-minimap.dll, installed as mods/sn2-minimap/sn2-minimap.dll.
+#
+# The mod used to be a tbs.dll proxy that brought its own MinHook. Both are gone:
+# a process gets one MinHook client, and the loader already is it. See
+# src/plugin.cpp for what that changed.
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -17,58 +22,27 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-# --- MinHook (vendored) ----------------------------------------------------
-set(MINHOOK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/minhook")
-add_library(minhook STATIC
-    "${MINHOOK_DIR}/src/buffer.c"
-    "${MINHOOK_DIR}/src/hook.c"
-    "${MINHOOK_DIR}/src/trampoline.c"
-    "${MINHOOK_DIR}/src/hde/hde32.c"
-    "${MINHOOK_DIR}/src/hde/hde64.c"
-)
-target_include_directories(minhook PUBLIC "${MINHOOK_DIR}/include")
-target_compile_definitions(minhook PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+include(${CMAKE_CURRENT_SOURCE_DIR}/sdk/cmake/sn2-plugin.cmake)
 
 # --- the mod ---------------------------------------------------------------
 add_library(sn2minimap SHARED
-    src/dllmain.cpp
-    src/hooks.cpp
-    src/proxy.cpp
+    src/plugin.cpp
     src/game/game.cpp
     src/game/markers.cpp
     src/render/draw.cpp
     src/ui/minimap.cpp
+    src/ui/settings.cpp
+    src/ui/configfile.cpp
     src/util/log.cpp
+    src/util/json.cpp
 )
 
-target_include_directories(sn2minimap PRIVATE src)
-target_link_libraries(sn2minimap PRIVATE minhook)
-target_compile_definitions(sn2minimap PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
-
-# The game directory will not contain libstdc++/libgcc/winpthread, so link them
-# in statically. -s strips symbols: the result is a drop-in DLL, not a debug
-# artefact.
-target_link_options(sn2minimap PRIVATE -static -static-libgcc -static-libstdc++)
-
-if(CMAKE_BUILD_TYPE STREQUAL "Release")
-    target_compile_options(sn2minimap PRIVATE -O2 -s)
-    target_link_options(sn2minimap PRIVATE -s)
-endif()
-
-# The DLL must be called tbs.dll to be picked up as a proxy.
-set_target_properties(sn2minimap PROPERTIES
-    PREFIX ""
-    OUTPUT_NAME "tbs"
-    SUFFIX ".dll"
-)
-
-# --- smoke test ------------------------------------------------------------
-# Loads the built proxy outside the game and calls its export, so import or
-# forwarding mistakes surface here instead of as a game crash.
-add_executable(smoke_test tools/smoke_test.cpp)
-target_compile_definitions(smoke_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
-target_link_options(smoke_test PRIVATE -static -static-libgcc -static-libstdc++)
-add_dependencies(smoke_test sn2minimap)
+sn2_add_plugin(sn2minimap)
+target_include_directories(sn2minimap PRIVATE src sdk/include)
+# The loader's own build strips MinGW's exception personality and links
+# -static-libgcc/-static-libstdc++, so a plugin built the same way loads into an
+# image that has no libstdc++ anywhere. sn2_add_plugin does that.
+set_target_properties(sn2minimap PROPERTIES OUTPUT_NAME "sn2-minimap")
 
 # --- geometry test ---------------------------------------------------------
 # Header-only and dependency-free, so the disc-space math can be checked
@@ -79,3 +53,43 @@ add_executable(test_geom tools/test_geom.cpp)
 target_include_directories(test_geom PRIVATE src)
 target_link_options(test_geom PRIVATE -static -static-libgcc -static-libstdc++)
 add_test(NAME geom COMMAND test_geom)
+
+# --- json test -------------------------------------------------------------
+# The settings reader is the one place hand-typed text reaches the drawing code.
+# Compiled with its real .cpp (not a header-only shim) so the test exercises the
+# same translation unit the DLL ships.
+add_executable(test_json tools/test_json.cpp src/util/json.cpp)
+target_include_directories(test_json PRIVATE src)
+target_link_options(test_json PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME json COMMAND test_json)
+
+# --- config file test ------------------------------------------------------
+# The template the mod writes on first run is assembled by hand out of strings.
+# If it does not parse, the settings feature is dead for every player on the very
+# first launch, and no unit test of the parser would notice. This one uses the
+# real configfile.cpp against the real file system, in a scratch directory: see
+# tools/run_configfile_test.py, which copies the exe out before running it.
+#
+# It links the real log.cpp, which now also mirrors into the loader's log; that
+# header include needs the SDK on the path even though no loader is present, and
+# logSetApi(nullptr) is what makes the mirror a no-op here.
+add_executable(test_configfile tools/test_configfile.cpp
+    src/ui/configfile.cpp
+    src/util/json.cpp
+    src/util/log.cpp
+)
+target_include_directories(test_configfile PRIVATE src sdk/include)
+target_compile_definitions(test_configfile PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+target_link_options(test_configfile PRIVATE -static -static-libgcc -static-libstdc++)
+# ctest cannot run a .py directly on Windows: CreateProcess sees the shebang and
+# fails with "inappropriate file type or format". The interpreter has to be named
+# explicitly. A bare `python` may be the Microsoft Store stub, which silently
+# does nothing, so prefer the runtime the rest of the tooling uses and only fall
+# back to whatever is on PATH.
+find_program(SN2MM_PYTHON
+    NAMES python.exe
+    HINTS "C:/Users/HP/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python"
+    DOC "Python used by the test wrappers")
+add_test(NAME configfile COMMAND ${SN2MM_PYTHON}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_configfile_test.py $<TARGET_FILE:test_configfile>
+)

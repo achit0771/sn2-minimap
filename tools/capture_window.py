@@ -10,6 +10,20 @@ from ctypes import wintypes
 from PIL import ImageGrab
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+# Become DPI aware before touching any geometry. The game runs at 2560x1600 while
+# Windows is at 150% scaling, so a DPI-unaware process sees GetWindowRect report
+# 1707x1067 and ImageGrab then captures only that much of the top-left corner -
+# which silently misses anything anchored to the right or bottom edge.
+try:
+    ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
+except Exception:  # noqa: BLE001 - older Windows, fall back below
+    pass
+try:
+    user32.SetProcessDPIAware()
+except Exception:  # noqa: BLE001 - already aware, or not permitted
+    pass
+
 user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
@@ -69,7 +83,16 @@ def main():
     img.save(full)
     print(full)
 
-    # Bottom-left corner at native resolution: where the minimap should be.
+    # Top-right corner at native resolution: where the minimap lives while
+    # "anchorRight" is true. Cropped from the right edge so the 16 px margin and
+    # the disc's own border both stay inside the frame.
+    tr_crop = img.crop((max(0, w - 400), 0, w, min(460, h)))
+    tr_crop = tr_crop.resize((tr_crop.width * 2, tr_crop.height * 2))
+    tr = os.path.join(out_dir, "crop_tr.png")
+    tr_crop.save(tr)
+    print(tr)
+
+    # Bottom-left too, for when the setting is flipped back.
     crop = img.crop((0, max(0, h - 420), min(420, w), h))
     crop = crop.resize((crop.width * 2, crop.height * 2))
     bl = os.path.join(out_dir, "capture_bottomleft.png")

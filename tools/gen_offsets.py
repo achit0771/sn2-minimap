@@ -177,32 +177,17 @@ WANTED = [
      "?Tick@UUWEImGuiWindowManager@@UEAAXM@Z", "proves game-side ImGui is live"),
 
     # --- marker layer ------------------------------------------------------
-    # `Class@X` is an inline declaration and is not emitted; the code-generated
-    # `Z_Construct_UClass_..._NoRegister` accessor is what the linker exports.
-    # It *returns* a UClass*, and constructs it on the first call, so the marker
-    # scanner has to call it once from the game thread and keep the pointer.
-    # The `_NoRegister` variant is the one to use: it builds the class object
-    # without adding it to the object system's registration list.
-    ("RVA_Class_AUWEPingMarker",
-     "?Z_Construct_UClass_AUWEPingMarker_NoRegister@@YAPEAVUClass@@XZ",
-     "class accessor: beacons and signals"),
-    ("RVA_Class_ASN2PossessableVehicle",
-     "?Z_Construct_UClass_ASN2PossessableVehicle_NoRegister@@YAPEAVUClass@@XZ",
-     "class accessor: Tadpole and friends"),
-    ("RVA_Class_ASN2Trident",
-     "?Z_Construct_UClass_ASN2Trident_NoRegister@@YAPEAVUClass@@XZ",
-     "class accessor: the big submarine"),
-    ("RVA_Class_ASN2SubmersibleActor",
-     "?Z_Construct_UClass_ASN2SubmersibleActor_NoRegister@@YAPEAVUClass@@XZ",
-     "class accessor: standalone submersibles"),
-    ("RVA_Class_AUWESculpturalBaseActor",
-     "?Z_Construct_UClass_AUWESculpturalBaseActor_NoRegister@@YAPEAVUClass@@XZ",
-     "class accessor: one actor per base"),
-    # TArray's default allocator is FMemory, so the buffer the engine hands back
-    # through GetAllActorsOfClass has to go back to FMemory::Free. Not freeing
-    # it leaks an array per scan; freeing it with operator delete corrupts the
-    # engine's heap.
-    ("RVA_FMemory_Free", "?Free@FMemory@@SAXPEAX@Z", "engine array disposal"),
+    # The marker layer classifies actors by the *name* of their UClass, because
+    # the classes it used to query (UWEPingMarker, ASN2PossessableVehicle,
+    # ASN2Trident, ASN2SubmersibleActor, AUWESculpturalBaseActor) all resolve
+    # correctly and all have zero instances in the shipped build. Names are read
+    # through the engine's own accessors rather than by reimplementing the
+    # FNamePool layout: GetEntry takes the 32-bit FNameEntryId stored in
+    # UObject::NamePrivate, and GetName copies the entry out as wchar_t[256].
+    ("RVA_FName_GetEntry", "?GetEntry@FName@@SAPEBUFNameEntry@@UFNameEntryId@@@Z",
+     "FNameEntryId -> FNameEntry*"),
+    ("RVA_FNameEntry_GetName", "?GetName@FNameEntry@@QEBAXAEAY0EAA@_W@Z",
+     "FNameEntry -> wchar_t[256]"),
 ]
 
 
