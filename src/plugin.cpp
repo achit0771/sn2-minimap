@@ -120,6 +120,12 @@ void detourTick(void* self, float deltaSeconds) {
         return;
     }
 
+    // The camera gate has to be applied on the game thread, and it has to be
+    // applied *before* refresh() so the engine sees it on the same frame the
+    // drag starts. mouseHookDiscDragActive() only reads atomics published by
+    // the hook thread, so calling it here is free.
+    g_reader.setLookLocked(mouseHookDiscDragActive());
+
     g_reader.refresh();
     const uint64_t n = g_tickCount.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n == 1) {

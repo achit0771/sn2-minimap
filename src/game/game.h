@@ -50,6 +50,16 @@ public:
     // game-thread callback.
     void* world() const { return world_; }
 
+    // Look-input gate, applied in the next refresh(). While it is on, the game
+    // ignores camera-look deltas, which is the only way to stop a drag that
+    // starts on the map from spinning the camera: the deltas come from raw
+    // input and are read before any window message we could swallow.
+    //
+    // The engine keeps this as a *counter* (`movzx eax,[rcx+0x37a]` then a
+    // saturating add), so an unbalanced pair of calls leaves the camera dead
+    // for the rest of the session. Transitions alone are sent, never repeats.
+    void setLookLocked(bool locked) { lookLockWanted_ = locked; }
+
 private:
     void* world_ = nullptr;
     void* playerController_ = nullptr;
@@ -73,6 +83,7 @@ private:
     using FnGetActorForwardVector = void (*)(const void* self, FVector* out);
     using FnGetPawnViewLocation = void (*)(const void* self, FVector* out);
     using FnGetWorld = void* (*)(const void* object);
+    using FnSetIgnoreLookInput = void (*)(void* self, bool ignore);
 
     FnGetFirstLocalPlayerController getFirstLocalPlayerController_ = nullptr;
     FnGetPlayerPawn getPlayerPawn_ = nullptr;
@@ -80,6 +91,13 @@ private:
     FnGetActorForwardVector getActorForwardVector_ = nullptr;
     FnGetPawnViewLocation getPawnViewLocation_ = nullptr;
     FnGetWorld getWorld_ = nullptr;
+    FnSetIgnoreLookInput setIgnoreLookInput_ = nullptr;
+
+    // What the engine currently believes, so only transitions are sent. False
+    // also means "no lock outstanding", which is what clearing it on teardown
+    // relies on.
+    bool lookLockWanted_ = false;
+    bool lookLockApplied_ = false;
 
     void* engine_ = nullptr;
 };

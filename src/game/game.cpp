@@ -43,6 +43,8 @@ bool GameReader::init(uintptr_t moduleBase) {
     getPawnViewLocation_ =
         reinterpret_cast<FnGetPawnViewLocation>(moduleBase + rva::RVA_Pawn_GetPawnViewLocation);
     getWorld_ = reinterpret_cast<FnGetWorld>(moduleBase + rva::RVA_UObject_GetWorld);
+    setIgnoreLookInput_ = reinterpret_cast<FnSetIgnoreLookInput>(
+        moduleBase + rva::RVA_Controller_SetIgnoreLookInput);
 
     return getFirstLocalPlayerController_ != nullptr && getPlayerPawn_ != nullptr &&
            getActorLocation_ != nullptr && getActorForwardVector_ != nullptr;
@@ -96,6 +98,10 @@ void GameReader::refresh() {
         // it. Clearing them forces a fresh resolve on the next line.
         playerController_ = nullptr;
         pawn_ = nullptr;
+        // The new world brings a new controller, whose look-input counter
+        // starts at zero: the old lock did not survive, so forget it instead of
+        // thinking the engine is still locked.
+        lookLockApplied_ = false;
         snapshot_.valid = false;
     }
     if (world_ == nullptr) {
@@ -111,6 +117,18 @@ void GameReader::refresh() {
             return;
         }
         SN2MM_INFO("local player controller = %p", playerController_);
+    }
+
+    // Look-input gate. Applied here, before the pawn is resolved, because it
+    // belongs to the controller, not the pawn - it must stay correct across a
+    // respawn. Only transitions are sent: the engine counts them, so a repeat
+    // set(true) would need two set(false) to undo and the camera would stay
+    // dead after the drag.
+    if (setIgnoreLookInput_ != nullptr && lookLockWanted_ != lookLockApplied_) {
+        setIgnoreLookInput_(playerController_, lookLockWanted_);
+        lookLockApplied_ = lookLockWanted_;
+        SN2MM_INFO("look input %s (controller %p)", lookLockWanted_ ? "locked" : "unlocked",
+                   playerController_);
     }
 
     // The controller survives the whole session, but the pawn does not: dying,

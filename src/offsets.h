@@ -61,6 +61,8 @@ constexpr uintptr_t RVA_Actor_GetActorForwardVector = 0x066FD840;
 constexpr uintptr_t RVA_Pawn_GetPawnViewLocation = 0x04A69CF0;
 constexpr uintptr_t RVA_Actor_StaticClass = 0x03979990;
 constexpr uintptr_t RVA_UObject_GetWorld = 0x017B3F60;
+// look-input gate: true while a drag on the disc is being swallowed
+constexpr uintptr_t RVA_Controller_SetIgnoreLookInput = 0x045846B0;
 constexpr uintptr_t RVA_World_LineTraceSingleByChannel = 0x04431800;
 constexpr uintptr_t RVA_Canvas_Project = 0x04ECA720;
 constexpr uintptr_t RVA_GameplayStatics_ProjectWorldToScreen = 0x046ECE30;

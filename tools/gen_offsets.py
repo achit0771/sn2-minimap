@@ -167,6 +167,16 @@ WANTED = [
      "eye position; fallback when the actor has no root component"),
     ("RVA_Actor_StaticClass", "?StaticClass@AActor@@SAPEAVUClass@@XZ", None),
     ("RVA_UObject_GetWorld", "?GetWorld@UObject@@UEBAPEAVUWorld@@XZ", None),
+    # Look-input lock. A WH_MOUSE_LL hook cannot stop the camera turning on a
+    # drag: the game reads camera deltas from raw input (WM_INPUT), which the OS
+    # delivers before WM_MOUSEMOVE, so swallowing the message is too late. What
+    # does work is the engine's own gate - APlayerController::AddYawInput calls
+    # IsLookInputIgnored() first and drops the delta when it returns true.
+    # SetIgnoreLookInput only bumps a counter at AController+0x37a
+    # (`movzx eax,[rcx+0x37a] ; ... ; mov [rcx+0x37a],eax`), so it is cheap and
+    # re-entrant as long as every set(true) is balanced by a set(false).
+    ("RVA_Controller_SetIgnoreLookInput", "?SetIgnoreLookInput@AController@@UEAAX_N@Z",
+     "look-input gate: true while a drag on the disc is being swallowed"),
     ("RVA_World_LineTraceSingleByChannel",
      "?LineTraceSingleByChannel@UWorld@@QEBA_NAEAUFHitResult@@AEBU?$TVector@N@Math@UE@@1W4ECollisionChannel@@AEBUFCollisionQueryParams@@AEBUFCollisionResponseParams@@@Z", None),
     ("RVA_Canvas_Project",

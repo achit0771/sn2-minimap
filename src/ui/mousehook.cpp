@@ -267,6 +267,17 @@ void mouseHookPoll(MouseSample* out) {
         }
         out->wheel = 0.0f;
     }
+
+    // Safety net for the look-input gate. `g_swallowDown` is cleared by the
+    // button-up message, but that message can be missed - a modal dialog, an
+    // elevated window taking focus, the hook thread being unresponsive. Since the
+    // gate disables the camera while it is set, a stuck bit would leave the
+    // player unable to look around, which is far worse than a camera that turns
+    // during one drag. So trust the physical key state over the message stream.
+    if (g_swallowDown.load(std::memory_order_relaxed) != 0 &&
+        (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+        g_swallowDown.store(0, std::memory_order_relaxed);
+    }
 }
 
 void mouseHookSetConsumeDisc(bool active, float cx, float cy, float radius) {
@@ -281,6 +292,13 @@ void mouseHookSetConsumeDisc(bool active, float cx, float cy, float radius) {
     } else {
         g_swallowDown.store(0, std::memory_order_relaxed);
     }
+}
+
+bool mouseHookDiscDragActive() {
+    // The disc going away must also drop the gate: the map closing mid-drag
+    // would otherwise leave the camera disabled with no button left to release.
+    return g_consumeOn.load(std::memory_order_relaxed) &&
+           g_swallowDown.load(std::memory_order_relaxed) != 0;
 }
 
 void mouseHookDetach() {

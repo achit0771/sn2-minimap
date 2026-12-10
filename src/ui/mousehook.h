@@ -77,4 +77,13 @@ void mouseHookDetach();
 // half-drag that began on the map and ended somewhere else.
 void mouseHookSetConsumeDisc(bool active, float cx, float cy, float radius);
 
+// True while a button pressed inside the disc is still held, i.e. exactly the
+// window in which the game must not read camera-look input. The hook swallows
+// the messages, but swallowing arrives too late for look input (raw input is
+// delivered first), so the caller uses this to gate the camera through the
+// engine instead. Cleared on release, on button-up lost focus, and whenever the
+// disc is unpublished, so a stuck value cannot leave the camera dead.
+bool mouseHookDiscDragActive();
+
+
 }  // namespace sn2mm
