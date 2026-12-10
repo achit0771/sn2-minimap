@@ -460,7 +460,55 @@ markers published: 56 / 96
      这是主菜单场景（`actors≈436 classes≈59`）的正常表现，进存档后立刻转真实值；
      以后看到「进游戏没标记」先确认 `actors` 是四位数而不是四百。
 
-7. 之后是地形（PLAN.md §4.3 的 T1 方案：读 `LandscapeComponent` 高度图）。
+7. ~~之后是地形（PLAN.md §4.3 的 T1 方案：读 `LandscapeComponent` 高度图）~~
+   —— **已落地，但走的不是 T1**：`ALandscapeProxy::GetHeightAtLocation` 在线采样。
+   两条原计划（读高度图 / 射线网格）都被实测否掉，详见 PLAN.md §4.3 与下一节。
+
+## 地形：为什么最后是「在线问引擎」，以及外圈为什么该是空的
+
+`PLAN.md` §4.3 原来写了两条路，**都被实测堵死**，别再回头试：
+
+- 读 `HeightmapTexture`（T1）：要 `ULandscapeInfo`/`ULandscapeComponent` 成员偏移，
+  `LF_FIELDLIST` 解析器始终没跑通；且还要处理 mip、压缩格式、组件拼接。
+- 射线网格（T2）：`UWorld::LineTraceSingleByChannel` RVA `0x04431800`，channel=0 恒
+  `hit=false`，channel=3 时远程线程起不来 → `TypeError: cannot unpack non-iterable NoneType`。
+- cooked collision heightfield：`probe_collision_heights.py` 报 `0 heightfield collision
+  components seen`，`CachedHeightFieldSamples` 这个路径在本 build 不存在。
+
+### 换成 `GetHeightAtLocation` 之后必须记住的三件事
+
+1. **ABI 是隐藏出参形式**：`void f(this, TOptional<float>* out, const FVector* loc, int source)`
+   —— `RCX=this, RDX=out, R8=location, R9d=source`。`TOptional<float>` 8 字节
+   （`+0` float、`+4` uint8 isSet）。
+2. **`source` 必须是 2**（`EHeightfieldSource::Complex`）。`1`（Simple）在 Test 配置下
+   每个点都返回「未设置」，因为简单碰撞高度场没为这个配置构建。
+3. **返回的已经是世界 Z**，不要再加 actor 的 Z。最早那版加了 landscape 根的 Z，
+   用 408 个贴地 actor 一比就露馅（`median residual 0.0 m` 说明不该加）。
+
+### 两个族不能用同一个高度值糊过去
+
+```
+terrain group 0: 4 proxies, comps=4, -296.2 m at the player
+terrain group 1: 13 proxies, comps=1, -16.2 m at the player
+```
+
+对照 402 个贴地 actor：`comps=1` 族 `median 0.0 m / sd 13.3 m`（真海床），
+`comps=4` 族 `median -272.9 m / sd 42.9 m` —— **差值不是常数**（`probe_family_delta.py`：
+同一 XY 两族差 `min -306.5 max -170.3`），**不能平移补偿**。
+
+但 `comps=1` 族只在玩家周围约 260 m 内回答（`probe_family_coverage.py`：57 个点上
+`f1 17/57  f4 43/57`），而 280 m 外**没有任何贴地 actor** 可以用来判决深族对不对
+（`probe_outer_anchors.py 280` → `0 anchors beyond 280 m`）。
+
+所以定下的规则是：**问所有族、取最高的面**。俯视图该显示最上面的地板；近处浅族赢，
+远处只剩深族、它给的超深值没有独立证据可反驳 —— 实测 250/400 m 档圆盘本体里的地形连续
+无裂缝，只有最外圈（>400 m）留白。**留白是正确的，不是待修的 bug。**
+
+### 一条容易误判的日志
+
+主菜单自己的背景世界也会打印 `terrain group`/`terrain grid`，`fill stopped` 也会在菜单里
+出现一次。所以「进没进存档」只能看 `world changed` + `player raw: X=...` 是否非零，
+不能看地形那几行。`tools/enter_world.py` 就是按这条写的。
 
 ## 截图工具必须先声明 DPI 感知
 

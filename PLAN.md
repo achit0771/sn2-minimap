@@ -309,24 +309,56 @@ ImGui::NewFrame observed (#1..#3) (hooks.cpp:541)
 > 控成本，实测一次扫描的耗时在日志里可见。详见 NOTES.md
 > 「标记层：为什么是 `GetAllActorsOfClass` 而不是 `GUObjectArray`」。
 
-### 4.3 地形（这是最硬的一块）
-游戏没有地图数据，地形只能自己造。两种取法：
+### 4.3 地形（已落地，与最初的 T1/T2 都不同）
 
-**方案 T1：读 Landscape 高度图（精确、快）**
-遍历 `GUObjectArray` 找 `Landscape` → `ULandscapeInfo` → 逐 `ULandscapeComponent` 读
-`HeightmapTexture`，按 `ComponentSizeQuads / Scale` 还原成世界高度网格。
-一次性烘焙成 `map_<worldname>.bin`（float 网格）+ 预览 PNG，缓存在模组目录。
+**实际方案：`ALandscapeProxy::GetHeightAtLocation`（在线采样，不烘焙）**
 
-> ⚠️ 这条路需要 `ULandscapeInfo` / `ULandscapeComponent` 的**成员偏移**。
-> PDB 里已有这些类的类型记录（TPI 流 1,384,642 条），但 `LF_FIELDLIST` 解析器还没跑通。
-> 备选：运行时用 `UClass` 反射（`FindPropertyByName`）拿偏移，不依赖 PDB 类型流。
+最初计划的两条路**都被实测否掉**，别再按它们做：
 
-**方案 T2：射线网格烘焙（通用、慢）**
-从高空按 8m 网格向下 `LineTraceSingleByChannel`（`0x04431860`），记录命中 Z 作为地面高度。
-128×128 网格 = 16384 次 trace，分帧跑完约 1~3 分钟，只在首次进图做一次。
+- **T1「读 `HeightmapTexture`」—— 放弃。** 需要 `ULandscapeInfo` / `ULandscapeComponent`
+  的成员偏移，而 `LF_FIELDLIST` 解析器始终没跑通；就算跑通，还要处理 mip、压缩格式、
+  组件拼接。成本远高于收益。
+- **T2「射线网格」—— 放弃。** `UWorld::LineTraceSingleByChannel`（RVA `0x04431800`）
+  在本 build 上调不通：channel=0 恒定返回 `hit=false`，channel=3 时远程线程根本起不来。
+- **另两个备选也被堵死：** cooked collision heightfield 里 `0 heightfield collision
+  components`（`CachedHeightFieldSamples` 路径在本 build 不存在）。
 
-**推荐：先试 T1，失败退 T2。** 两者产物格式统一，上层不用改。
-洞穴层单独做 Z 切片（切换深度层显示），否则洞穴会被上层地形盖住。
+**所以改成在线问引擎**：`ALandscapeProxy::GetHeightAtLocation` 是对高度场的 O(1) 查询，
+不需要纹理解码、不需要 PDB 成员偏移。三个 ABI 事实（`tools/probe_height_call.py` 实测）：
+
+```
+void f(this, TOptional<float>* out, const FVector* loc, int source)
+  RCX=this  RDX=out  R8=location  R9d=source
+```
+
+- `TOptional<float>` 是 8 字节：`+0` float value、`+4` uint8 isSet（成员按值返回的隐藏出参形式）
+- `source` 必须是 `2`（`EHeightfieldSource::Complex`）；`1`（Simple）在 Test 配置下处处「未设置」
+- 返回值**已经是世界 Z**，不需要再加任何 actor 的 Z
+
+**多族问题（外圈留白的原因）**：世界把 landscape 按「每个 proxy 有几个 component」
+流式加载成若干族，它们**不可互换**：
+
+```
+terrain group 0: 4 proxies, comps=4, -296.2 m at the player
+terrain group 1: 13 proxies, comps=1, -16.2 m at the player
+```
+
+用 402 个贴地 actor 当基准（`tools/probe_seabed_anchor.py`）：
+`comps=1` 族的残差 `median 0.0 m`（真海床），`comps=4` 族 `median -272.9 m` 且
+`sd 42.9 m`（不是常数偏移，**不能平移补偿**）。但 `comps=1` 族在 260 m 外就不再回答
+（`coverage at 57 points: f1 17/57  f4 43/57`），280 m 外又**没有任何贴地 actor** 能判决
+深族在那里的对错（`probe_outer_anchors.py 280` → `0 anchors beyond 280 m`）。
+
+**结论：采样时问所有族、取最高的那个面**（俯视图该显示最上面的地板）；深族在远处给出的
+超深数值会被浅族在近处盖住，而它独占的远处本来就无从验证 —— 实测 400 m 档圆盘内的地形
+连续、无裂缝，外圈（>400 m，只在 250/400 m 档的极边缘可见）保持空白是**正确行为，不是 bug**。
+
+**采样与缓存**：8 m 网格、128×128（覆盖 1 km），每 tick 只花一个有界时间片，从上次的位置
+接着采；缓存按世界格 key，走动只补新格。全部在游戏线程（`UGameViewportClient::Tick` 的
+detour 里），渲染线程只读已发布快照。实测 `worst slice 28857 us of 8 calls`（首轮），
+稳态 `0 us`。
+
+洞穴层 Z 切片仍未做（`PLAN.md` §5 v0.3）。
 
 ### 4.4 迷雾 / 探索记录
 以 32×32 格为单位，玩家走过的格子标记为已探索，按存档名存
@@ -351,10 +383,10 @@ ImGui::NewFrame observed (#1..#3) (hooks.cpp:541)
 - [x] 配置存 JSON，热重载 —— *`sn2minimap.json`，500ms 轮询写时间，坏文件只告警一次并保留旧值*
 
 ### v0.2 — 地图本体
-- 地形高度图烘焙 + 深度色带（浅→深：青→蓝→黑）
+- [x] 地形高度图 + 深度色带（浅→深：青→蓝→黑）—— *在线采样 `GetHeightAtLocation`，见 §4.3*
 - 全屏大地图（`M`）：平移（拖拽）、缩放、玩家居中
 - 点击地图插标记 / 改名 / 换色 / 删除
-- 迷雾
+- 迷雾（§4.4）
 
 ### v0.3 — 导航增强
 - 方位角 + 距离读数（"目标在 237°，412m"）

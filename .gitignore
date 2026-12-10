@@ -57,3 +57,10 @@ tools/look_*.png
 tools/_*.txt
 tools/_*.json
 tools/_*.py
+
+# --- retired probes ---
+# Routes that were tried and ruled out — ray casts, heightmap-texture decoding,
+# the landscape-info walk. They are kept because the NOTES.md post-mortem cites
+# them by name, but they must not look like live tooling. Scratch by definition:
+# each was written against one running process and is not worth re-running.
+tools/scratch/

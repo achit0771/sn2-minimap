@@ -188,6 +188,14 @@ WANTED = [
      "FNameEntryId -> FNameEntry*"),
     ("RVA_FNameEntry_GetName", "?GetName@FNameEntry@@QEBAXAEAY0EAA@_W@Z",
      "FNameEntry -> wchar_t[256]"),
+
+    # --- terrain -----------------------------------------------------------
+    # The landscape already keeps its heightfield in memory, and this accessor
+    # samples it directly. That is what makes a terrain grid affordable: one
+    # call per cell instead of one line trace per cell.
+    ("RVA_LandscapeProxy_GetHeightAtLocation",
+     "?GetHeightAtLocation@ALandscapeProxy@@QEBA?AU?$TOptional@M@@U?$TVector@N@Math@UE@@W4EHeightfieldSource@@@Z",
+     "heightfield sample: TOptional<float> out, FVector in centimetres"),
 ]
 
 
