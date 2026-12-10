@@ -29,7 +29,9 @@ add_library(sn2minimap SHARED
     src/plugin.cpp
     src/game/game.cpp
     src/game/markers.cpp
+    src/game/terrain.cpp
     src/render/draw.cpp
+    src/render/terrain_draw.cpp
     src/ui/minimap.cpp
     src/ui/settings.cpp
     src/ui/configfile.cpp
@@ -62,6 +64,15 @@ add_executable(test_json tools/test_json.cpp src/util/json.cpp)
 target_include_directories(test_json PRIVATE src)
 target_link_options(test_json PRIVATE -static -static-libgcc -static-libstdc++)
 add_test(NAME json COMMAND test_json)
+
+# --- palette test ----------------------------------------------------------
+# The depth ramp draws rainbow bands if its channel arithmetic goes unsigned: the
+# ramp darkens with depth, so every channel delta is negative and wraps. See
+# tools/test_palette.cpp for why a screenshot did not reveal that.
+add_executable(test_palette tools/test_palette.cpp)
+target_include_directories(test_palette PRIVATE src)
+target_link_options(test_palette PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME palette COMMAND test_palette)
 
 # --- config file test ------------------------------------------------------
 # The template the mod writes on first run is assembled by hand out of strings.

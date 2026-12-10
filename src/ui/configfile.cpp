@@ -112,7 +112,8 @@ const char* const kKnownKeys[] = {
     "anchorRight", "showGrid",      "showRangeRings", "showNorthMarker", "showCoordinates",
     "showDepth",   "showHeading",   "showBeacons", "showVehicles", "showBases",    "markerDotMin",
     "markerDotMax", "markerLabelMetres", "clampMarkersToRim", "readoutScale",
-    "readoutMinSize", "readoutMaxSize", "readoutGap", "colBackground", "colBorder",
+    "readoutMinSize", "readoutMaxSize", "readoutGap", "showTerrain", "terrainOpacity",
+    "terrainBandMetres", "colBackground", "colBorder",
     "colGrid",     "colRing",       "colPlayer",    "colNorth",     "colText",
     "colBeacon",   "colVehicle",    "colBase",      "colMarkerText",
 };
@@ -159,6 +160,9 @@ void applyDocument(const JsonObject& obj, Config* cfg, bool isReload) {
     takeBool(obj, "showCoordinates", &cfg->showCoordinates);
     takeBool(obj, "showDepth", &cfg->showDepth);
     takeBool(obj, "showHeading", &cfg->showHeading);
+    takeBool(obj, "showTerrain", &cfg->showTerrain);
+    takeFloat(obj, "terrainOpacity", 0.0f, 1.0f, &cfg->terrainOpacity);
+    takeFloat(obj, "terrainBandMetres", 1.0f, 200.0f, &cfg->terrainBandMetres);
     takeBool(obj, "showBeacons", &cfg->showBeacons);
     takeBool(obj, "showVehicles", &cfg->showVehicles);
     takeBool(obj, "showBases", &cfg->showBases);
@@ -271,6 +275,13 @@ void writeTemplate(const Config& c) {
     appendFloat(&s, "readoutMinSize", c.readoutMinSize);
     appendFloat(&s, "readoutMaxSize", c.readoutMaxSize);
     appendFloat(&s, "readoutGap", c.readoutGap);
+
+    s += "\n  // Sea floor under the disc, shaded by depth (shallow teal -> deep black).\n";
+    s += "  // The grid fills in from the player outward while the game runs.\n";
+    appendFlag(&s, "showTerrain", c.showTerrain);
+    appendFloat(&s, "terrainOpacity", c.terrainOpacity);
+    s += "  // Depth bands in metres: the step at which the shading changes colour.\n";
+    appendFloat(&s, "terrainBandMetres", c.terrainBandMetres);
 
     s += "\n  // Colours.\n";
     appendColour(&s, "colBackground", c.colBackground);

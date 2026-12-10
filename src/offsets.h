@@ -72,5 +72,7 @@ constexpr uintptr_t RVA_UWEImGuiWindowManager_Tick = 0x01303EE0;
 constexpr uintptr_t RVA_FName_GetEntry = 0x015CE370;
 // FNameEntry -> wchar_t[256]
 constexpr uintptr_t RVA_FNameEntry_GetName = 0x015D11F0;
+// heightfield sample: TOptional<float> out, FVector in centimetres
+constexpr uintptr_t RVA_LandscapeProxy_GetHeightAtLocation = 0x03985520;
 
 }  // namespace sn2mm::rva

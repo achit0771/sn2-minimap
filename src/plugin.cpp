@@ -28,6 +28,7 @@
 
 #include "game/game.h"
 #include "game/markers.h"
+#include "game/terrain.h"
 #include "offsets.h"
 #include "render/draw.h"
 #include "ui/minimap.h"
@@ -49,6 +50,7 @@ Sn2Api g_apiCopy{};
 Painter g_painter;
 GameReader g_reader;
 MarkerScanner g_markers;
+TerrainSampler g_terrain;
 
 std::atomic<bool> g_active{false};
 std::atomic<uint64_t> g_tickCount{0};
@@ -132,6 +134,12 @@ void detourTick(void* self, float deltaSeconds) {
         // *live* heading instead (see drawMarkers): a heading half a second old
         // would lag the player arrow by up to 45 degrees mid-turn.
         g_markers.tick(g_reader.world(), player.location, player.heading, GetTickCount64());
+
+        // Terrain shares the tick for the same reason the marker scan does, and
+        // one more: it calls into the landscape components, which must not be
+        // touched from the render thread. It samples a bounded slice per tick
+        // and keeps its own cache, so passing every tick is right.
+        g_terrain.tick(g_reader.world(), player.location, GetTickCount64());
     }
 }
 
@@ -160,7 +168,11 @@ void drawCallback(void* drawList, void* io, void* user) {
     // reading the pointer and reading the count, so both come from the same
     // publication.
     const MarkerSnapshot markers = g_markers.snapshot();
-    minimapDraw(g_painter, g_reader.player(), markers, settings());
+    // The terrain snapshot is copied too, not referenced: publication flips
+    // `valid` and the sequence under this thread, and the pointer inside is
+    // only stable while the copy came from one consistent publication.
+    const TerrainSnapshot terrain = g_terrain.snapshot();
+    minimapDraw(g_painter, g_reader.player(), markers, terrain, settings());
 
     const uint64_t n = g_frameCount.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n == 1) {
@@ -254,6 +266,11 @@ bool start(const Sn2Api* api) {
         // without the marker layer, and a partially resolved marker table is
         // exactly what a future game patch would produce. Say so and carry on.
         SN2MM_WARN("marker scanner init failed; markers disabled, disc still drawn");
+    }
+    if (!g_terrain.init(base)) {
+        // Same policy as the markers: a missing landscape table costs the
+        // bathymetry layer, not the radar.
+        SN2MM_WARN("terrain sampler init failed; terrain layer disabled");
     }
 
     if (!installTickHook(base, api)) {

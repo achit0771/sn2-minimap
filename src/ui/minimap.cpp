@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "game/markers.h"
+#include "render/terrain_draw.h"
 #include "ui/config.h"
 #include "ui/geom.h"
 
@@ -525,13 +526,21 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
 }  // namespace
 
 void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers,
-                 const Config& cfg) {
+                 const TerrainSnapshot& terrain, const Config& cfg) {
     if (!painter.ready() || !cfg.visible) {
         return;
     }
     const Layout l = layoutFor(painter, cfg);
 
     drawBackdrop(painter, l, cfg);
+    // Bathymetry goes inside the backdrop and under every line work: it is the
+    // map's paper, not an annotation on top of it. The rings and the crosshair
+    // have to stay readable over it, which is why the fill is translucent and
+    // the terrain layer is drawn first.
+    if (cfg.showTerrain && player.valid && terrain.valid) {
+        drawTerrain(painter, l.cx, l.cy, l.radius, player.heading, player.location.X,
+                    player.location.Y, 0.0, cfg.rangeMetres(), terrain, cfg);
+    }
     drawRangeRings(painter, l, cfg);
     drawGrid(painter, l, cfg);
 

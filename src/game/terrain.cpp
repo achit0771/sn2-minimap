@@ -1,0 +1,682 @@
+#include "game/terrain.h"
+
+#include <cmath>
+#include <cstring>
+
+// For QueryPerformanceCounter only. Lean and NOMINMAX because this file is
+// compiled alongside <algorithm>-style code that must not meet the min/max
+// macros.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include "offsets.h"
+#include "util/log.h"
+
+namespace sn2mm {
+
+namespace {
+
+// --- object graph layout ---------------------------------------------------
+// The same offsets markers.cpp reads off the shipped PDB, repeated here on
+// purpose: see the header on why the two features do not share a table.
+constexpr uintptr_t kOffWorldLevels = 0x01C8;
+constexpr uintptr_t kOffLevelActors = 0x00A0;
+constexpr uintptr_t kOffObjectClass = 0x0010;
+constexpr uintptr_t kOffObjectName = 0x0018;
+constexpr uintptr_t kOffActorRoot = 0x01C0;
+constexpr uintptr_t kOffComponentToWorld = 0x0200;
+constexpr uintptr_t kOffTransformTranslation = 0x0020;
+// ALandscapeProxy::LandscapeComponents, from the PDB.
+constexpr uintptr_t kOffLandscapeComponents = 0x04D8;
+// The ULandscapeInfo pointer GetHeightAtLocation dereferences first. The PDB
+// does not name it (it sits in the 107 unparsed fields of ALandscapeProxy), but
+// the disassembly at rva 0x03985520 is unambiguous:
+//     mov rax, [rcx+0x2e8] ; add rcx, 0x2e8 ; call [rax+0x18]
+constexpr uintptr_t kOffLandscapeInfo = 0x02E8;
+
+// EHeightfieldSource::Complex. Simple (1) answers "not set" at every point in
+// this build: the Test-configuration landscape never builds the simple collision
+// heightfield. Editor (3) reads the editor-only data, which is not shipped.
+constexpr int kHeightfieldComplex = 2;
+
+// TOptional<float>: value then the flag, padded to the 8 bytes the ABI passes.
+// Note this is NOT a C++ TOptional - it is the trivially-copyable layout the
+// engine's own code happens to use, which is why it can be filled by a plain
+// call into a buffer.
+struct OptionalFloat {
+    float value = 0.0f;
+    uint8_t isSet = 0;
+    uint8_t pad[3] = {};
+};
+
+struct ArrayHeader {
+    void** data;
+    int32_t num;
+    int32_t max;
+};
+
+// A landscape actor worth asking. `parent` marks the root ALandscape (as opposed
+// to a streamed ALandscapeStreamingProxy) - only the root carries the landscape
+// transform that the returned heights are expressed in.
+bool equalsCI(const wchar_t* a, const wchar_t* b) {
+    if (a == nullptr || b == nullptr) {
+        return false;
+    }
+    for (; *a != L'\0' && *b != L'\0'; ++a, ++b) {
+        wchar_t ca = *a;
+        wchar_t cb = *b;
+        if (ca >= L'A' && ca <= L'Z') ca = static_cast<wchar_t>(ca - L'A' + L'a');
+        if (cb >= L'A' && cb <= L'Z') cb = static_cast<wchar_t>(cb - L'A' + L'a');
+        if (ca != cb) {
+            return false;
+        }
+    }
+    return *a == *b;
+}
+
+// Is [address, address + bytes) committed and readable right now?
+//
+// This is the guard that keeps the terrain layer from crashing the game. It is
+// not defensive programming for its own sake: the query it protects dereferences
+// an engine-internal pointer without a null test (see kOffLandscapeInfo), and in
+// a streamed world that pointer is transient. VirtualQuery asks the kernel what
+// the page actually is, which is the only answer that cannot go stale between
+// the check and the call.
+bool readableRange(const void* address, size_t bytes) {
+    if (address == nullptr || bytes == 0) {
+        return false;
+    }
+    MEMORY_BASIC_INFORMATION info;
+    std::memset(&info, 0, sizeof(info));
+    if (VirtualQuery(address, &info, sizeof(info)) == 0) {
+        return false;
+    }
+    if (info.State != MEM_COMMIT) {
+        return false;
+    }
+    if ((info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
+        return false;
+    }
+    const uintptr_t start = reinterpret_cast<uintptr_t>(address);
+    const uintptr_t regionEnd = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
+    return start + bytes <= regionEnd;
+}
+
+// Is this actor still a landscape proxy the height query can be pointed at?
+//
+// Three things have to hold, and the third is what crashed the game on the
+// first run with this layer enabled:
+//
+//   * the actor itself is still readable (it has not been freed under the
+//     cached pointer),
+//   * it still has at least one landscape component loaded,
+//   * its ULandscapeInfo pointer is non-null *and* readable - because
+//     GetHeightAtLocation dereferences it before it looks at anything else, so
+//     a proxy that is on its way out takes the process with it rather than
+//     answering "no height here".
+//
+// LandscapeInfo goes null when a streaming proxy unregisters, which happens
+// constantly while the player moves. Every pointer read out of the actor goes
+// through readableRange first for the same reason: a freed actor's pages are
+// what a stale pointer points at, and the check is a system call, not a guess.
+bool usableProxy(const void* actor) {
+    if (!readableRange(actor, kOffLandscapeComponents + sizeof(ArrayHeader))) {
+        return false;
+    }
+    const auto* bytes = static_cast<const char*>(actor);
+    const auto* comps =
+        reinterpret_cast<const ArrayHeader*>(bytes + kOffLandscapeComponents);
+    if (comps->num <= 0 || comps->data == nullptr) {
+        return false;
+    }
+    if (!readableRange(bytes + kOffLandscapeInfo, sizeof(void*))) {
+        return false;
+    }
+    const void* info = *reinterpret_cast<const void* const*>(bytes + kOffLandscapeInfo);
+    // The vtable pointer is the first word of the info object, and the query
+    // calls through it at +0x18 the moment it has the pointer. Reading only the
+    // vtable slot keeps the check cheap enough to run before every sample.
+    return readableRange(info, 0x20);
+}
+
+// Is this class name one of the two landscape proxy classes this build ships?
+//
+// The broad "contains landscape" test was wrong: the level also holds
+// BP_LandscapeTexturePatch_ConnectiveBasin_C, whose +0x04D8 is not a component
+// array at all. Reading it as one produced a plausible-looking count and then
+// handed a garbage pointer to a function that dereferences its argument without
+// checking. Only these two exact names carry the ALandscapeProxy layout.
+bool isLandscapeProxyClass(const wchar_t* name) {
+    return equalsCI(name, L"Landscape") || equalsCI(name, L"LandscapeStreamingProxy");
+}
+
+// Distance-from-the-player order for the fill: ring r is the square of cells
+// whose Chebyshev distance from the centre is exactly r. Filling nearest-first
+// means a partially filled grid still shows the seabed the player is actually
+// looking at, instead of the top-left corner of a box.
+int ringCellCount(int r) { return r == 0 ? 1 : 8 * r; }
+
+void ringCellAt(int r, int index, int* di, int* dj) {
+    if (r == 0) {
+        *di = 0;
+        *dj = 0;
+        return;
+    }
+    const int side = 2 * r;
+    // Walk the square clockwise from the top edge's left end.
+    if (index < side) {
+        *di = -r + index;
+        *dj = -r;
+        return;
+    }
+    index -= side;
+    if (index < side) {
+        *di = r;
+        *dj = -r + index;
+        return;
+    }
+    index -= side;
+    if (index < side) {
+        *di = r - index;
+        *dj = r;
+        return;
+    }
+    index -= side;
+    *di = -r;
+    *dj = r - index;
+}
+
+// The cache slot a world cell occupies. The mask wraps the cell index, so the
+// cache holds the most recently touched cell for each slot - which is exactly
+// what a window that follows the player needs.
+int slotOf(int64_t gx, int64_t gy) {
+    return ((static_cast<int>(gy) & (kTerrainCells - 1)) * kTerrainCells) +
+           (static_cast<int>(gx) & (kTerrainCells - 1));
+}
+
+// Identifies which world cell a slot currently holds. Packing both cell
+// coordinates into one integer means a collision is caught by a single compare,
+// and - unlike a sentinel height - a genuine height of 0 is not mistaken for
+// "empty".
+int64_t tagOf(int64_t gx, int64_t gy) { return (gx << 32) ^ (gy & 0xFFFFFFFFLL); }
+
+// Microseconds since `start`. QPC is the only clock on Windows with enough
+// resolution to time a sub-millisecond slice; GetTickCount64's ~15 ms tick made
+// every measurement read as zero.
+double elapsedUs(const LARGE_INTEGER& start) {
+    LARGE_INTEGER now;
+    LARGE_INTEGER freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    if (freq.QuadPart <= 0) {
+        return 0.0;
+    }
+    return static_cast<double>(now.QuadPart - start.QuadPart) * 1000000.0 /
+           static_cast<double>(freq.QuadPart);
+}
+
+}  // namespace
+
+bool TerrainSampler::init(uintptr_t moduleBase) {
+    base_ = moduleBase;
+
+    getEntry_ = reinterpret_cast<FnGetEntry>(moduleBase + rva::RVA_FName_GetEntry);
+    entryGetName_ =
+        reinterpret_cast<FnEntryGetName>(moduleBase + rva::RVA_FNameEntry_GetName);
+    getHeight_ = reinterpret_cast<FnGetHeightAtLocation>(
+        moduleBase + rva::RVA_LandscapeProxy_GetHeightAtLocation);
+
+    ready_ = getEntry_ != nullptr && entryGetName_ != nullptr && getHeight_ != nullptr;
+    if (!ready_) {
+        SN2MM_ERROR("terrain sampler disabled: missing name resolver or "
+                    "ALandscapeProxy::GetHeightAtLocation (rva 0x%llX)",
+                    static_cast<unsigned long long>(
+                        rva::RVA_LandscapeProxy_GetHeightAtLocation));
+    }
+    return ready_;
+}
+
+bool TerrainSampler::discoverLandscapes(void* world, const FVector& playerLocation) {
+    for (int g = 0; g < groupCount_; ++g) {
+        groups_[g] = ProxyGroup{};
+    }
+    groupCount_ = 0;
+    lastGoodGroup_ = 0;
+    stale_ = false;
+
+    if (world == nullptr) {
+        return false;
+    }
+    const auto* levels = reinterpret_cast<const ArrayHeader*>(
+        static_cast<const char*>(world) + kOffWorldLevels);
+    if (levels->data == nullptr || levels->num <= 0 || levels->num > 4096) {
+        return false;
+    }
+
+    wchar_t nameBuffer[256];
+
+    for (int32_t li = 0; li < levels->num; ++li) {
+        const void* level = levels->data[li];
+        if (level == nullptr) {
+            continue;
+        }
+        const auto* actors = reinterpret_cast<const ArrayHeader*>(
+            static_cast<const char*>(level) + kOffLevelActors);
+        if (actors->data == nullptr || actors->num <= 0 || actors->num > 500000) {
+            continue;
+        }
+        for (int32_t ai = 0; ai < actors->num; ++ai) {
+            const auto* actorBytes = static_cast<const char*>(actors->data[ai]);
+            if (actorBytes == nullptr) {
+                continue;
+            }
+            const void* cls =
+                *reinterpret_cast<const void* const*>(actorBytes + kOffObjectClass);
+            if (cls == nullptr) {
+                continue;
+            }
+            const uint32_t nameId = *reinterpret_cast<const uint32_t*>(
+                static_cast<const char*>(cls) + kOffObjectName);
+            const void* entry = getEntry_(nameId);
+            if (entry == nullptr) {
+                continue;
+            }
+            nameBuffer[0] = L'\0';
+            entryGetName_(entry, nameBuffer);
+            if (!isLandscapeProxyClass(nameBuffer)) {
+                continue;
+            }
+            // A proxy whose info pointer is gone would take the game down with
+            // it: GetHeightAtLocation reads it at +0x18 with no null test. The
+            // streamed proxies are routinely in exactly that state while their
+            // region loads, so the reachability check is not optional.
+            if (!usableProxy(actorBytes)) {
+                continue;
+            }
+            const int32_t comps =
+                *reinterpret_cast<const int32_t*>(actorBytes + kOffLandscapeComponents + 8);
+            if (comps <= 0) {
+                // The field behind the component array reports -1 for proxies
+                // that are still mid-load in this world. Nothing can be sampled
+                // through a heightfield with no components, and the value also
+                // has to be positive to key a family.
+                continue;
+            }
+            int g = -1;
+            for (int i = 0; i < groupCount_; ++i) {
+                if (groups_[i].comps == comps) {
+                    g = i;
+                    break;
+                }
+            }
+            if (g < 0) {
+                if (groupCount_ >= kMaxGroups) {
+                    continue;
+                }
+                g = groupCount_++;
+                groups_[g].comps = comps;
+            }
+            if (groups_[g].count < kMaxProxiesPerGroup) {
+                groups_[g].actors[groups_[g].count++] = const_cast<char*>(actorBytes);
+            }
+        }
+    }
+
+    int members = 0;
+    for (int g = 0; g < groupCount_; ++g) {
+        members += groups_[g].count;
+    }
+    if (members == 0) {
+        return false;
+    }
+
+    // Report each family and what it answers at the player. The split is
+    // invisible from inside the game and it is exactly what explains an outer
+    // ring with no heights, so both halves belong in the log.
+    FVector here;
+    here.X = playerLocation.X;
+    here.Y = playerLocation.Y;
+    here.Z = 0.0;
+    for (int g = 0; g < groupCount_; ++g) {
+        OptionalFloat answer;
+        getHeight_(groups_[g].actors[0], &answer, &here, kHeightfieldComplex);
+        if (answer.isSet != 0) {
+            SN2MM_INFO("terrain group %d: %d prox%s, comps=%d, %.1f m at the player", g,
+                       groups_[g].count, groups_[g].count == 1 ? "y" : "ies",
+                       groups_[g].comps, static_cast<double>(answer.value) / 100.0);
+        } else {
+            SN2MM_INFO("terrain group %d: %d prox%s, comps=%d, no answer at the player", g,
+                       groups_[g].count, groups_[g].count == 1 ? "y" : "ies",
+                       groups_[g].comps);
+        }
+    }
+    return true;
+}
+
+float TerrainSampler::sampleWorld(double xCm, double yCm) {
+    if (groupCount_ <= 0 || getHeight_ == nullptr) {
+        return std::nanf("");
+    }
+
+    FVector location;
+    location.X = xCm;
+    location.Y = yCm;
+    location.Z = 0.0;
+
+    // Ask every family and keep the highest surface: a top-down map shows the
+    // topmost floor. The families here are disjoint in coverage rather than
+    // duplicates - the one-component family stops answering about 260 m from
+    // the player and the four-component one starts answering where it stops -
+    // so a single family cannot fill the wide zoom. The group that answered last
+    // is tried first because a run of cells usually lands in the same one.
+    double best = 0.0;
+    bool have = false;
+    for (int n = 0; n < groupCount_; ++n) {
+        const int g = (lastGoodGroup_ + n) % groupCount_;
+        ProxyGroup& group = groups_[g];
+        for (int i = 0; i < group.count; ++i) {
+            // The streamed proxies unload as the player leaves their region, and
+            // an unloaded one has already released the info pointer that
+            // GetHeightAtLocation dereferences at +0x18 without a null test.
+            // Skipping the call is the only safe option; the dead slot is dropped
+            // and the tick re-runs discovery so a later sample sees the current
+            // set.
+            if (!usableProxy(group.actors[i])) {
+                group.actors[i] = group.actors[group.count - 1];
+                --group.count;
+                stale_ = true;
+                --i;
+                continue;
+            }
+            OptionalFloat result;
+            getHeight_(group.actors[i], &result, &location, kHeightfieldComplex);
+            if (result.isSet != 0) {
+                const double z = static_cast<double>(result.value);
+                if (std::fabs(z) < 1.0e9 && (!have || z > best)) {
+                    best = z;
+                    have = true;
+                    lastGoodGroup_ = g;
+                }
+                break;  // this family answered; its other members would agree
+            }
+        }
+    }
+    if (stale_) {
+        // Ask again next tick rather than trust a half-empty list: the caller
+        // counts a NaN as "no landscape", and a half list would under-report.
+        return std::nanf("");
+    }
+    if (!have) {
+        return std::nanf("");  // no loaded landscape covers this point
+    }
+    return static_cast<float>(best);
+}
+
+void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t nowMs) {
+    if (!ready_ || world == nullptr) {
+        return;
+    }
+
+    // A level change invalidates both the landscape pointers and every cached
+    // height: the new world's seabed is a different shape in the same window.
+    if (world != lastWorld_) {
+        if (lastWorld_ != nullptr) {
+            SN2MM_INFO("terrain grid cleared: world changed");
+        }
+        lastWorld_ = world;
+        std::memset(tags_, 0, sizeof(tags_));
+        cursorCol_ = 0;
+        windowHalf_ = 0;
+        ringProbed_ = 0;
+        ringMissed_ = 0;
+        fillExhausted_ = false;
+        samples_ = 0;
+        misses_ = 0;
+        // Blank the published view so the renderer cannot draw the previous
+        // world's seabed under the new one.
+        writeIndex_ = 1 - writeIndex_;
+        for (int i = 0; i < kTerrainCells * kTerrainCells; ++i) {
+            view_[writeIndex_][i] = std::nanf("");
+        }
+        origins_[writeIndex_][0] = playerLocation.X;
+        origins_[writeIndex_][1] = playerLocation.Y;
+        published_.store(writeIndex_, std::memory_order_release);
+
+        if (!discoverLandscapes(world, playerLocation)) {
+            // Not fatal and worth saying once per world: a level with no
+            // landscape is normal (the main-menu map, a test map), and the disc
+            // simply draws without bathymetry.
+            SN2MM_INFO("terrain: no landscape actors with components in this world");
+            groupCount_ = 0;
+            return;
+        }
+        SN2MM_INFO("terrain: %d famil%s of landscape proxies, cell %.0f m "
+                   "(grid %d x %d = %.1f km)",
+                   groupCount_, groupCount_ == 1 ? "y" : "ies",
+                   kTerrainCellCm / 100.0, kTerrainCells, kTerrainCells,
+                   kTerrainCells * kTerrainCellCm / 100000.0);
+    }
+    if (stale_) {
+        // One of the proxies went away mid-fill. Rebuild the list from the live
+        // world before the next batch of samples; the heights already in the
+        // cache are still valid because they were measured, not inferred.
+        stale_ = false;
+        const int before = groupCount_;
+        if (!discoverLandscapes(world, playerLocation)) {
+            groupCount_ = 0;
+            SN2MM_INFO("terrain: every landscape proxy went away");
+            return;
+        }
+        SN2MM_INFO("terrain: proxies rescanned %d -> %d families", before, groupCount_);
+    }
+    if (groupCount_ <= 0) {
+        return;
+    }
+
+    // The player's cell, and the world coordinate of the cell grid's origin.
+    // Cell (0, 0) of the cache is pinned to the player's current cell, so the
+    // cache window follows the player by whole cells and never has to be
+    // rebuilt.
+    const int64_t playerCellX =
+        static_cast<int64_t>(std::floor(playerLocation.X / kTerrainCellCm));
+    const int64_t playerCellY =
+        static_cast<int64_t>(std::floor(playerLocation.Y / kTerrainCellCm));
+
+    // Fill. Ring order, nearest first, resuming where the previous tick stopped.
+    // The budget is a call count: measurement showed a call is cheap (the probe's
+    // 349 us was thread creation, not the query), and the adaptive walk below
+    // trims it if a build ever makes it expensive.
+    const int maxRing = kTerrainHalf - 1;
+    LARGE_INTEGER sliceStart;
+    QueryPerformanceCounter(&sliceStart);
+    int spent = 0;
+    while (spent < budget_) {
+        if (windowHalf_ > maxRing || fillExhausted_) {
+            break;  // grid full, or nothing further out to sample
+        }
+        const int ring = windowHalf_;
+        const int cells = ringCellCount(ring);
+        if (cursorCol_ >= cells) {
+            // A whole ring that came back empty is the signal to stop. The
+            // landscape streams a few hundred metres around the player while the
+            // cache window is a kilometre wide, so without this check the outer
+            // rings are thousands of queries whose answer is always "no landscape
+            // here" - measured at 12968 misses out of 16008 samples.
+            if (ring > 0 && ringProbed_ > 0 && ringMissed_ * 10 >= ringProbed_ * 9) {
+                fillExhausted_ = true;
+                SN2MM_INFO("terrain fill stopped at ring %d: %d of %d cells had no "
+                           "landscape, nothing further out is loaded",
+                           ring, ringMissed_, ringProbed_);
+                break;
+            }
+            cursorCol_ = 0;
+            ++windowHalf_;
+            ringProbed_ = 0;
+            ringMissed_ = 0;
+            continue;
+        }
+        int di = 0;
+        int dj = 0;
+        ringCellAt(ring, cursorCol_, &di, &dj);
+        ++cursorCol_;
+        ++spent;
+
+        const int64_t gx = playerCellX + di;
+        const int64_t gy = playerCellY + dj;
+        const int slot = slotOf(gx, gy);
+        const int64_t tag = tagOf(gx, gy);
+        if (tags_[slot] == tag) {
+            continue;  // already sampled; the cursor will move past it
+        }
+
+        const double xCm = (static_cast<double>(gx) + 0.5) * kTerrainCellCm;
+        const double yCm = (static_cast<double>(gy) + 0.5) * kTerrainCellCm;
+        const float height = sampleWorld(xCm, yCm);
+        ++samples_;
+        ++ringProbed_;
+        if (std::isnan(height)) {
+            ++misses_;
+            ++ringMissed_;
+        }
+        cache_[slot] = height;
+        tags_[slot] = tag;
+    }
+    const float sliceUs = static_cast<float>(elapsedUs(sliceStart));
+    if (sliceUs > worstSliceUs_) {
+        worstSliceUs_ = sliceUs;
+    }
+    // Walk the budget toward the tick cost we actually want. `GetTickCount64`
+    // could not resolve a slice this short; QPC can, so the loop can be closed
+    // with a real measurement instead of a guess.
+    //
+    // The floor is 8, not 64, because a *sample* is not one call: for a cell no
+    // loaded landscape covers, sampleWorld tries every proxy in turn, so a point
+    // outside the streamed region costs proxyCount calls rather than one. Measured
+    // at 13 proxies that is ~240 us per sample, and a floor of 64 turned into a
+    // 15-24 ms stall on every tick. The walk converges in a few seconds either
+    // way; the futility check above is what keeps the total work finite.
+    if (spent > 0) {
+        if (sliceUs > 2000.0f && budget_ > 8) {
+            budget_ = budget_ / 2;
+            if (budget_ < 8) {
+                budget_ = 8;
+            }
+        } else if (sliceUs < 400.0f && budget_ < 4096) {
+            budget_ = budget_ * 2;
+        }
+    }
+
+    // Republish when the player has crossed into a new cell, or on a slow timer
+    // so a fill that is still in progress becomes visible without waiting for
+    // the player to move.
+    const bool moved = publishedCellX_ != playerCellX || publishedCellY_ != playerCellY;
+    if (moved && fillExhausted_) {
+        // Walking into a new cell can bring newly streamed landscape into range,
+        // so the "nothing further out" verdict is only good until the player
+        // moves. Restart the walk from the centre rather than continuing from the
+        // ring that stopped it: cells already in the cache are skipped by their
+        // tag for the cost of a comparison, so re-walking is nearly free and it
+        // finds the new edge instead of crawling outward a ring per segment.
+        fillExhausted_ = false;
+        cursorCol_ = 0;
+        windowHalf_ = 0;
+        ringProbed_ = 0;
+        ringMissed_ = 0;
+    }
+    const bool stale = nowMs - lastPublishMs_ >= 1000;
+    if (moved || stale) {
+        publish(playerCellX, playerCellY);
+        lastPublishMs_ = nowMs;
+    }
+}
+
+void TerrainSampler::publish(int64_t playerCellX, int64_t playerCellY) {
+    writeIndex_ = 1 - writeIndex_;
+    float* out = view_[writeIndex_];
+    for (int j = 0; j < kTerrainCells; ++j) {
+        const int64_t gy = playerCellY + (j - kTerrainHalf);
+        for (int i = 0; i < kTerrainCells; ++i) {
+            const int64_t gx = playerCellX + (i - kTerrainHalf);
+            const int slot = slotOf(gx, gy);
+            out[j * kTerrainCells + i] =
+                (tags_[slot] == tagOf(gx, gy)) ? cache_[slot] : std::nanf("");
+        }
+    }
+    // The view's cell (0, 0) is centred on the player's *cell*, not on the
+    // player. Keeping the grid world aligned is what lets the cache be reused:
+    // a grid that slid with the player would resample every cell on every step.
+    origins_[writeIndex_][0] = (static_cast<double>(playerCellX) + 0.5) * kTerrainCellCm;
+    origins_[writeIndex_][1] = (static_cast<double>(playerCellY) + 0.5) * kTerrainCellCm;
+    publishedCellX_ = playerCellX;
+    publishedCellY_ = playerCellY;
+    published_.store(writeIndex_, std::memory_order_release);
+
+    const uint64_t n = sequence_.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 3 || n % 60 == 0) {
+        // Sample the cell under the player as well as the bookkeeping. The
+        // counts alone cannot tell "the terrain layer is drawing" from "the
+        // terrain layer is drawing the wrong numbers": both look like a filled
+        // disc. The player's own cell is the one value whose correct magnitude is
+        // known from the HUD - if the readout says 5 m and this says 300 m, the
+        // heights or the surface reference are wrong, not the palette.
+        const int slot = slotOf(playerCellX, playerCellY);
+        const float here = (tags_[slot] == tagOf(playerCellX, playerCellY)) ? cache_[slot]
+                                                                            : std::nanf("");
+        float lowest = std::nanf("");
+        float highest = std::nanf("");
+        for (int j = 0; j < kTerrainCells; ++j) {
+            for (int i = 0; i < kTerrainCells; ++i) {
+                const int64_t gx = playerCellX + (i - kTerrainHalf);
+                const int64_t gy = playerCellY + (j - kTerrainHalf);
+                const int s = slotOf(gx, gy);
+                if (tags_[s] != tagOf(gx, gy)) {
+                    continue;
+                }
+                const float v = cache_[s];
+                if (std::isnan(lowest) || v < lowest) {
+                    lowest = v;
+                }
+                if (std::isnan(highest) || v > highest) {
+                    highest = v;
+                }
+            }
+        }
+        SN2MM_INFO("terrain grid #%llu: %d ring, %llu samples (%llu without landscape), "
+                   "worst slice %.0f us of %d calls; here %.1f m, range %.1f..%.1f m",
+                   static_cast<unsigned long long>(n), windowHalf_,
+                   static_cast<unsigned long long>(samples_),
+                   static_cast<unsigned long long>(misses_), worstSliceUs_, budget_,
+                   static_cast<double>(here) / 100.0, static_cast<double>(lowest) / 100.0,
+                   static_cast<double>(highest) / 100.0);
+    }
+    worstSliceUs_ = 0.0;
+}
+
+float TerrainSampler::heightAtWorld(double xCm, double yCm) const {
+    // Delegates to the snapshot-level helper so there is one copy of the
+    // bilinear math: the renderer interpolates the published view directly, and
+    // two implementations would drift the moment either one is tuned.
+    return terrainHeightAt(snapshot(), xCm, yCm);
+}
+
+TerrainSnapshot TerrainSampler::snapshot() const {
+    TerrainSnapshot out;
+    const int index = published_.load(std::memory_order_acquire);
+    if (index < 0) {
+        return out;
+    }
+    out.heights = view_[index];
+    out.cellCm = kTerrainCellCm;
+    out.originX = origins_[index][0];
+    out.originY = origins_[index][1];
+    out.sequence = sequence_.load(std::memory_order_relaxed);
+    out.valid = true;
+    return out;
+}
+
+}  // namespace sn2mm

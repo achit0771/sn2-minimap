@@ -117,6 +117,21 @@ struct Config {
     // swimming in the dark.
     bool showHeading = true;
 
+    // --- terrain --------------------------------------------------------
+    // The sea floor under the disc, shaded by depth. Off by default for one
+    // release: the sampler reads the live landscape on the game thread, and a
+    // player who just wants the radar should not pay for it.
+    bool showTerrain = false;
+    // Alpha of the terrain fill. The disc background is already 0xD0; a fully
+    // opaque terrain would hide the grid and rings drawn under it, so the fill
+    // is translucent enough to keep them legible.
+    float terrainOpacity = 0.92f;
+    // Depth bands, in metres. Adjacent screen blocks are merged into one
+    // rectangle only when they land in the same band, so this is the knob that
+    // trades contour detail against draw calls. 5 m reads as a chart; below
+    // about 2 m the bands are finer than the heightfield itself.
+    float terrainBandMetres = 5.0f;
+
     // --- markers --------------------------------------------------------
     // Per-layer toggles. Beacons and bases are what you navigate by; vehicles
     // matter less (you can usually see your own) but are cheap to keep on.
