@@ -155,21 +155,28 @@ void drawNorthMarker(Painter& p, const Layout& l, const PlayerState& player, con
     p.textSizedBold(x - letter * 0.30f, y - letter * 1.5f, cfg.colNorth, "N", letter);
 }
 
-// Right edge shared by every readout line.
+// Centre axis shared by every readout line.
 //
-// The disc hangs in a top corner of the screen, so the readout is right-aligned
-// to the disc's right edge: the numbers line up on the side the eye scans, and
-// the stack stays put when a line changes width (walking from X=10 to X=-3373
-// only lengthens the line leftwards). Right alignment also survives a bad width
-// estimate - a wrong width moves a line's left edge, never its right edge.
-float readoutRightEdge(const Painter& p, const Layout& l, const Config& cfg) {
-    float x = l.cx + l.radius;
-    const float limit = p.width() - cfg.margin;
-    if (x > limit) {
-        x = limit;
+// The lines are centred as one block, not one at a time. The coordinate triple
+// is wider than the disc, so centring each line on the disc's own axis leaves
+// the long line pushed against the screen edge while the short ones sit on the
+// axis - a ragged stack. One axis for the whole block keeps them nested.
+//
+// The block is centred on the disc first, then slid left when that would run it
+// off the screen. The slide is not hypothetical: a coordinate triple at this
+// size is wider than the room between the left margin and the disc's axis, so
+// on a narrow window the axis ends up left of the disc's own. Deriving the axis
+// from the widest line, rather than assuming it is the disc's, is what keeps the
+// block on screen instead of clipped.
+float readoutCentreX(const Painter& p, const Config& cfg, const Layout& l, float widest) {
+    float x = l.cx;
+    const float leftLimit = cfg.margin + widest * 0.5f;
+    const float rightLimit = p.width() - cfg.margin - widest * 0.5f;
+    if (x > rightLimit) {
+        x = rightLimit;
     }
-    if (x < cfg.margin) {
-        x = cfg.margin;
+    if (x < leftLimit) {
+        x = leftLimit;
     }
     return x;
 }
@@ -227,12 +234,18 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
         ++count;
     }
 
-    const float rightEdge = readoutRightEdge(p, l, cfg);
+    float widest = 0.0f;
+    for (int i = 0; i < count; ++i) {
+        if (widths[i] > widest) {
+            widest = widths[i];
+        }
+    }
+    const float centreX = readoutCentreX(p, cfg, l, widest);
 
     for (int i = 0; i < count; ++i) {
-        // Right-aligned: see readoutRightEdge for why the numbers share a right
-        // edge instead of a centre axis.
-        const float x = rightEdge - widths[i];
+        // Centred on the block's axis: see readoutCentreX. The widest line sits
+        // on it exactly; the shorter ones are symmetric about it.
+        const float x = centreX - widths[i] * 0.5f;
         p.textSizedBold(x, l.cy + l.radius + cfg.readoutGap + lineHeight * i, cfg.colText, lines[i],
                         size);
     }
