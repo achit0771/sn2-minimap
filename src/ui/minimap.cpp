@@ -18,6 +18,10 @@ struct Layout {
     float radius;
 };
 
+// Upper bound on the readout's line count (depth, heading, coordinates). Used to
+// size the staging arrays in drawReadout without a heap allocation per frame.
+constexpr int kMaxReadoutLines = 4;
+
 // The disc is anchored to a screen corner. A corner anchor rather than a
 // fraction of the screen: the disc is sized in pixels, so a 1440p display gets
 // the same disc as a 1080p one, and a HUD element belongs in a corner.
@@ -151,18 +155,21 @@ void drawNorthMarker(Painter& p, const Layout& l, const PlayerState& player, con
     p.textSizedBold(x - letter * 0.30f, y - letter * 1.5f, cfg.colNorth, "N", letter);
 }
 
-// Centre a line on the disc, but never let it run off the screen. The disc sits
-// close enough to the left edge that the coordinate line - which is wider than
-// twice the distance to that edge - would otherwise start at a negative x and
-// lose its leading axis label.
-float centredX(const Painter& p, const Layout& l, const Config& cfg, float width) {
-    float x = l.cx - width * 0.5f;
+// Right edge shared by every readout line.
+//
+// The disc hangs in a top corner of the screen, so the readout is right-aligned
+// to the disc's right edge: the numbers line up on the side the eye scans, and
+// the stack stays put when a line changes width (walking from X=10 to X=-3373
+// only lengthens the line leftwards). Right alignment also survives a bad width
+// estimate - a wrong width moves a line's left edge, never its right edge.
+float readoutRightEdge(const Painter& p, const Layout& l, const Config& cfg) {
+    float x = l.cx + l.radius;
+    const float limit = p.width() - cfg.margin;
+    if (x > limit) {
+        x = limit;
+    }
     if (x < cfg.margin) {
         x = cfg.margin;
-    }
-    const float rightLimit = p.width() - cfg.margin - width;
-    if (x > rightLimit) {
-        x = rightLimit;
     }
     return x;
 }
@@ -181,22 +188,20 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
     const float lineHeight = size + 4.0f;
     const float scale = base > 0.0f ? size / base : 1.0f;
 
-    char buffer[128];
-
-    // Lines are stacked from the bottom of the disc down. Counting them as they
-    // are drawn, rather than adding up the same conditionals again to place the
-    // next one, is what keeps the gaps right when a line is turned off.
-    int line = 0;
-    const auto lineY = [&]() { return l.cy + l.radius + cfg.readoutGap + lineHeight * line; };
-    const auto drawLine = [&](const char* text) {
-        const float w = p.textWidth(text) * scale;
-        p.textSizedBold(centredX(p, l, cfg, w), lineY(), cfg.colText, text, size);
-        ++line;
-    };
+    // Build the lines first, then draw them: the block's left edge depends on
+    // the widest line, which is only known once every enabled line exists.
+    // Each line owns its storage - a single shared buffer would leave every
+    // array slot pointing at the same text.
+    char storage[kMaxReadoutLines][128];
+    const char* lines[kMaxReadoutLines];
+    float widths[kMaxReadoutLines];
+    int count = 0;
 
     if (cfg.showDepth) {
-        std::snprintf(buffer, sizeof(buffer), "DEPTH %.0f m", player.depth);
-        drawLine(buffer);
+        std::snprintf(storage[count], sizeof(storage[count]), "DEPTH %.0f m", player.depth);
+        lines[count] = storage[count];
+        widths[count] = p.textWidth(storage[count]) * scale;
+        ++count;
     }
     if (cfg.showHeading) {
         // The bearing is what a player acts on; the raw axes below are only
@@ -204,17 +209,32 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
         // degrees *before* formatting, so a 359.7 degree heading prints as 000
         // and not as "360" with a dropped sector name.
         const int bearing = compassBearingInt(player.heading);
-        std::snprintf(buffer, sizeof(buffer), "HDG %03d %s", bearing,
+        std::snprintf(storage[count], sizeof(storage[count]), "HDG %03d %s", bearing,
                       compassPoint(static_cast<double>(bearing)));
-        drawLine(buffer);
+        lines[count] = storage[count];
+        widths[count] = p.textWidth(storage[count]) * scale;
+        ++count;
     }
     if (cfg.showCoordinates) {
         // Print all three engine axes rather than guessing which pair the game
         // shows on its own HUD, so the numbers can be checked against any
         // in-game readout without translating axis names in your head.
-        std::snprintf(buffer, sizeof(buffer), "X %.0f  Y %.0f  Z %.0f", player.location.X / 100.0,
-                      player.location.Y / 100.0, player.location.Z / 100.0);
-        drawLine(buffer);
+        std::snprintf(storage[count], sizeof(storage[count]), "X %.0f  Y %.0f  Z %.0f",
+                      player.location.X / 100.0, player.location.Y / 100.0,
+                      player.location.Z / 100.0);
+        lines[count] = storage[count];
+        widths[count] = p.textWidth(storage[count]) * scale;
+        ++count;
+    }
+
+    const float rightEdge = readoutRightEdge(p, l, cfg);
+
+    for (int i = 0; i < count; ++i) {
+        // Right-aligned: see readoutRightEdge for why the numbers share a right
+        // edge instead of a centre axis.
+        const float x = rightEdge - widths[i];
+        p.textSizedBold(x, l.cy + l.radius + cfg.readoutGap + lineHeight * i, cfg.colText, lines[i],
+                        size);
     }
 }
 
