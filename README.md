@@ -1,6 +1,7 @@
 # SN2 Minimap
 
-Subnautica 2 的小地图模组。当前版本是一个可运行的骨架：屏幕左上角画一个圆盘，显示朝向、方位和坐标。
+Subnautica 2 的小地图模组：屏幕左上角一个圆盘，画出海底深度色带、玩家朝向、
+信标/载具/基地，以及三行坐标读数。用 `M` / `N` 切缩放档，配置存在 JSON 里、改完即生效。
 
 支持 **experimental 分支 CL-142521**（2026-12-08 构建；`version.json` 里
 `build_server_label` 是 `335_TEST_RELEASE02DEV_CL-142521_B-138`，`config = Test`）。
@@ -17,6 +18,8 @@ Subnautica 2 的小地图模组。当前版本是一个可运行的骨架：屏�
 - 圆盘边缘的 `N` 标记 = 正北方向，随玩家转向绕圈
 - **标记层**：信标（琥珀）、载具（绿）、基地（白）三点分色。圆盘外的钳到盘缘，
   盘内的标出距离文字
+- **地形层**：圆盘范围内按海底深度铺一层色带（浅青 → 深蓝，每 5 m 一档），
+  由引擎**实时回答**高度，不读图也不烘焙
 - 圆盘下方三行居中读数：`DEPTH` 深度（米）、`HDG` 罗盘方位（度数 + 16 方位名，如 `HDG 061 ENE`）、`X / Y / Z` 坐标（米），字号是游戏字体的两倍并加粗
 - `M` / `N` 切缩放档（80 / 150 / 250 / 400 m），配置文件可改颜色、透明度、开关
 
@@ -24,7 +27,12 @@ Subnautica 2 的小地图模组。当前版本是一个可运行的骨架：屏�
 改为遍历关卡 actor 数组按**类名**分类：`BP_Beacon_Scannable_C` 是信标，基地是一堆
 `BP_BaseModule_*` 按距离聚成一个点。详见 `src/game/markers.h` 顶部的说明。
 
-还没有：地形、迷雾、大地图。这些是后续里程碑，见 [PLAN.md](PLAN.md)。
+地形同样不是「读一张高度图」：游戏没有可用的高度图纹理，cooked 的碰撞 heightfield
+也是空的。现在的做法是调 `ALandscapeProxy::GetHeightAtLocation`，8 m 一格问引擎，
+128×128 格覆盖 1 km，问到的结果按格缓存、有界时间片增量采样，稳态几乎不花时间。
+详见 `src/game/terrain.h` 与 [PLAN.md](PLAN.md) §4.3。
+
+还没有：迷雾（探索记录）、全屏大地图、洞穴层切片。这些是后续里程碑，见 [PLAN.md](PLAN.md)。
 
 圆盘放在左上角，是因为游戏自己的 HUD 全挤在下面和右边（快捷栏在底部中央，状态在右下，任务在右上），左上角是唯一一块空着的角落。读数因此可以放在圆盘下方居中，不会撞上任何东西。
 
@@ -149,8 +157,9 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-三个：`geom`（圆盘变换）、`json`（设置解析）、`configfile`（首次运行写出的模板真的
-能被自己的解析器读回来）。最后那个跑的是真实文件系统，`tools/run_configfile_test.py`
+四个：`geom`（圆盘变换）、`json`（设置解析）、`configfile`（首次运行写出的模板真的
+能被自己的解析器读回来）、`palette`（深度色带：每档颜色互不相同、越深越暗）。
+`configfile` 跑的是真实文件系统，`tools/run_configfile_test.py`
 会先把 exe 拷到临时目录再执行。
 
 > 以前的 `smoke_test.exe` 没了。它验证的是「`tbs.dll` 代理能正确转发
@@ -191,15 +200,19 @@ src/
   plugin.cpp         SN2_PluginEntry：启动序列、宿主校验、装钩子、注册绘制
   offsets.h          自动生成，别手改
   game/
-    types.h          FVector / 数学
+    types.h          FVector / 数学 / 坐标换算
     game.h/.cpp      从引擎读玩家状态
     markers.h/.cpp   扫描信标 / 载具 / 基地
+    terrain.h/.cpp   调 GetHeightAtLocation 采样海底高度，按格缓存
   render/
     imgui_abi.h      ImGui 的 ABI 切片（只声明用到的部分）
     draw.h/.cpp      唯一接触 ImGui 的层
+    palette.h        深度 -> 颜色（纯函数，可单测）
+    terrain_draw.h/.cpp  把高度网格画成圆盘内的色带
   ui/
     config.h         尺寸、颜色、开关
     minimap.h/.cpp   圆盘绘制
+    geom.h           圆盘投影、裁剪、贴边钳制
     settings.h/.cpp  设置加载
     configfile.h/.cpp 写模板、读回、热重载
   util/
@@ -209,20 +222,29 @@ sdk/                 SN2Loader 的 SDK，从上游原样复制
 tools/
   gamepaths.py       定位游戏安装（环境变量 + Steam 库探测）
   deploy.py          复制 DLL + mod.json 到 mods/sn2-minimap/
+  enter_world.py     自动从主菜单进到存档（过弹窗、点继续、等 world changed）
+  capture_window.py  截窗口（DPI-aware）、定位游戏窗口
   gen_offsets.py     PDB -> offsets.h
   pdb_symbols.py     纯 stdlib 的 PDB 读取器
   pdb_find.py        按修饰名查符号
   pdb_multi.py       一次扫描批量搜多个片段
   rva_sym.py         反查地址属于哪个符号
+  crosscheck_rvas.py / verify_rva.py  复核 offsets.h 的地址与函数签名
   watch_process.py   盯进程与日志，崩溃时定位到最后一行
   push_via_api.py    走 GitHub API 推提交（github.com:443 连不上时的替代）
   dump_prologue.py   导出 hook 点前导码
   measure_north.py   量截图里的圆盘圆心与 N 标记方位（精确配色 + 连通域 + 圆拟合）
   calibrate_north_auto.py  从日志里截取一段直线行走，复核北向 = -Y
   table_error.py     各罗盘朝向下 N 应有的读数（旧变换 vs 新变换）
+  probe_seabed_anchor.py / probe_family_delta.py / probe_family_coverage.py
+                     决定「问哪个 landscape 族」的取证脚本（见 PLAN.md §4.3）
+  verify_markers.py / verify_readout.py   对截图核对标记与读数
   test_geom.cpp      圆盘变换的单测，挂在 ctest 的 geom 上
   test_json.cpp      设置解析的单测
   test_configfile.cpp 首次运行模板的往返测试
+  test_palette.cpp   深度色带的单测
+  mutate.py          往源码里注入错误，验证单测真的会失败
+  scratch/           一次性探针（已被 .gitignore，NOTES 里按名字引用）
 ```
 
 ### 推不上去的时候
@@ -240,6 +262,10 @@ python tools/push_via_api.py achit0771/sn2-minimap <commit>
 - **北向已实测确认是 `-Y`**（不再是推测）。方法是朝游戏罗盘 `0°` 直线游 104.6 m，位移落在 `-Y` 上，偏差 0.3°；再朝罗盘 `90°` 游一次，位移落在 `+X` 上。`tools/calibrate_north_auto.py` 可复跑这条验证。
   像素侧另有两帧独立复核：罗盘 `38.9°` 时 N 量出 `321.0°`（旧代码会给出 `309.0°`，差 12°）；罗盘 `0.3°` 时量出 `359.7°`（旧代码会给出 `270.3°`，差 89°）。`measure_north.py <截图> <罗盘度>` 可直接复现。
 - **`AActor::GetActorLocation` 可能返回全零**。它在 actor 没有根组件时会走一条早退分支，直接返回常量 `(0,0,0)`（`GetActorForwardVector` 同样返回 `(1,0,0)`）。代码检测到全零就改调 `APawn::GetPawnViewLocation` 取视点位置，并写一行警告带上根组件指针，方便判断是不是 pawn 本身不对。
+- **地形在最外圈会留白**。400 m 档下，圆盘最外那一圈（>400 m）没有色带，这是正确
+  行为不是 bug：那里没有采样点，也没有任何贴地 actor 能判决该显示哪一层。同一位置
+  有两族 landscape 在回答（一族是真海床、一族比它低约 270 m 且差值不是常数），
+  代码问所有族并**取最高的面** —— 俯视图该显示最上面的地板。250 m 档以内连续无裂缝。
 - **只支持这一个构建**。别的版本会在前导码校验处拒绝启动，不会崩。
 - **和 SN2LAN 不再互相提防**。SN2LAN 也已经是加载器插件（`mods/sn2-lan/`），
   DLL 槽位由加载器统一持有，两边不再抢 `dwmapi.dll` 也不用各自规避 hook 点。
