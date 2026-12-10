@@ -149,6 +149,15 @@ def main():
     for path in changed:
         blob = subprocess.run(["git", "cat-file", "blob", "%s:%s" % (sha, path)], capture_output=True)
         if blob.returncode != 0:
+            # The path is gone in this commit - a deletion. `diff --name-only`
+            # lists those alongside real changes, and the tree API expresses a
+            # deletion by giving the path a null sha. Reading the blob out of
+            # the commit (rather than the parent) means this is also how a mode
+            # change from a file to nothing shows up.
+            if b"does not exist" in blob.stderr or b"Not a valid object name" in blob.stderr:
+                entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
+                print("delete %s" % path)
+                continue
             raise SystemExit("cannot read %s at %s" % (path, sha))
         created = call("POST", "/repos/%s/git/blobs" % slug, token, {
             "content": base64.b64encode(blob.stdout).decode("ascii"),
