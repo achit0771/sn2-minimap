@@ -107,25 +107,28 @@ bool readableRange(const void* address, size_t bytes) {
     return start + bytes <= regionEnd;
 }
 
-// Is this actor still a landscape proxy the height query can be pointed at?
+// Capture what this actor is, if it is a landscape proxy the height query can
+// be pointed at at all.
 //
-// Three things have to hold, and the third is what crashed the game on the
-// first run with this layer enabled:
+// The first version of this check only asked "is the memory readable", and that
+// was not enough: it took the game down. The query dereferences the interface
+// subobject at +0x2E8 and calls through its vtable at +0x18
+// (ILandscapeSplineInterface::GetLandscapeInfo), and a *freed* proxy whose slot
+// was reused still had readable pages there - so every check passed and the call
+// landed on a pure virtual:
 //
-//   * the actor itself is still readable (it has not been freed under the
-//     cached pointer),
-//   * it still has at least one landscape component loaded,
-//   * its ULandscapeInfo pointer is non-null *and* readable - because
-//     GetHeightAtLocation dereferences it before it looks at anything else, so
-//     a proxy that is on its way out takes the process with it rather than
-//     answering "no height here".
+//     Error: Pure virtual not implemented (ILandscapeSplineInterface::GetLandscapeInfo)
+//     [Callstack] ILandscapeSplineInterface::GetLandscapeInfo()  ILandscapeSplineInterface.h:24
+//     [Callstack] ALandscapeProxy::GetHeightAtLocation()         LandscapeCollision.cpp:2631
+//     [Callstack] sn2-minimap.dll!UnknownFunction
+//     [Callstack] UGameEngine::Tick()
 //
-// LandscapeInfo goes null when a streaming proxy unregisters, which happens
-// constantly while the player moves. Every pointer read out of the actor goes
-// through readableRange first for the same reason: a freed actor's pages are
-// what a stale pointer points at, and the check is a system call, not a guess.
-bool usableProxy(const void* actor) {
-    if (!readableRange(actor, kOffLandscapeComponents + sizeof(ArrayHeader))) {
+// Readability cannot tell a live proxy from a recycled address; identity can.
+// So the two vtable words are recorded here and compared before every call. A
+// UObject's first word is its vtable, and no allocation of a different class
+// reproduces it, so a reused slot fails the comparison instead of being called.
+bool captureProxy(const void* actor, ProxyActor* out) {
+    if (out == nullptr || !readableRange(actor, kOffLandscapeComponents + sizeof(ArrayHeader))) {
         return false;
     }
     const auto* bytes = static_cast<const char*>(actor);
@@ -134,14 +137,52 @@ bool usableProxy(const void* actor) {
     if (comps->num <= 0 || comps->data == nullptr) {
         return false;
     }
+    // The interface subobject itself: its vptr is the word at +0x2E8, and the
+    // `this` the query passes is the address of that word.
     if (!readableRange(bytes + kOffLandscapeInfo, sizeof(void*))) {
         return false;
     }
-    const void* info = *reinterpret_cast<const void* const*>(bytes + kOffLandscapeInfo);
-    // The vtable pointer is the first word of the info object, and the query
-    // calls through it at +0x18 the moment it has the pointer. Reading only the
-    // vtable slot keeps the check cheap enough to run before every sample.
-    return readableRange(info, 0x20);
+    const void* splineVtable =
+        *reinterpret_cast<const void* const*>(bytes + kOffLandscapeInfo);
+    if (!readableRange(splineVtable, 0x20)) {
+        return false;
+    }
+    out->ptr = const_cast<void*>(actor);
+    out->vtable = *reinterpret_cast<void* const*>(bytes);
+    out->splineVtable = const_cast<void*>(splineVtable);
+    return out->vtable != nullptr;
+}
+// Is this captured proxy still the same object it was when captured?
+//
+// Called immediately before every height query, on the game thread, inside the
+// same Tick that would perform any destruction - so nothing can be freed between
+// this check and the call. What it must catch is the state that outlives a tick:
+// the region streamed out, the proxy was released, and the address now belongs to
+// something else.
+bool proxyStillValid(ProxyActor& proxy, uint64_t tickSeq) {
+    if (proxy.checkedTick == tickSeq) {
+        return proxy.ptr != nullptr;
+    }
+    proxy.checkedTick = tickSeq;
+    const void* actor = proxy.ptr;
+    if (actor == nullptr || !readableRange(actor, kOffLandscapeComponents + sizeof(ArrayHeader))) {
+        return false;
+    }
+    const auto* bytes = static_cast<const char*>(actor);
+    // Identity first, and it is the whole point: the same address holding a
+    // different vtable is a different object, whatever its memory looks like.
+    if (*reinterpret_cast<void* const*>(bytes) != proxy.vtable) {
+        return false;
+    }
+    if (!readableRange(bytes + kOffLandscapeInfo, sizeof(void*))) {
+        return false;
+    }
+    if (*reinterpret_cast<void* const*>(bytes + kOffLandscapeInfo) != proxy.splineVtable) {
+        return false;
+    }
+    const auto* comps =
+        reinterpret_cast<const ArrayHeader*>(bytes + kOffLandscapeComponents);
+    return comps->num > 0 && comps->data != nullptr;
 }
 
 // Is this class name one of the two landscape proxy classes this build ships?
@@ -241,13 +282,12 @@ bool TerrainSampler::init(uintptr_t moduleBase) {
     return ready_;
 }
 
-bool TerrainSampler::discoverLandscapes(void* world, const FVector& playerLocation) {
+bool TerrainSampler::discoverLandscapes(void* world, const FVector& playerLocation, bool verbose) {
     for (int g = 0; g < groupCount_; ++g) {
         groups_[g] = ProxyGroup{};
     }
     groupCount_ = 0;
     lastGoodGroup_ = 0;
-    stale_ = false;
 
     if (world == nullptr) {
         return false;
@@ -280,22 +320,37 @@ bool TerrainSampler::discoverLandscapes(void* world, const FVector& playerLocati
             if (cls == nullptr) {
                 continue;
             }
-            const uint32_t nameId = *reinterpret_cast<const uint32_t*>(
-                static_cast<const char*>(cls) + kOffObjectName);
-            const void* entry = getEntry_(nameId);
-            if (entry == nullptr) {
-                continue;
-            }
-            nameBuffer[0] = L'\0';
-            entryGetName_(entry, nameBuffer);
-            if (!isLandscapeProxyClass(nameBuffer)) {
-                continue;
+            // Class identity is stable for the life of the process, so the
+            // name lookup is memoised. Without it this pass resolves an FName for
+            // every one of the level's ~19k actors on every tick, which is most
+            // of the cost of making discovery safe to run that often.
+            bool isProxy = false;
+            if (classCache_.lookup(cls, &isProxy)) {
+                if (!isProxy) {
+                    continue;
+                }
+            } else {
+                const uint32_t nameId = *reinterpret_cast<const uint32_t*>(
+                    static_cast<const char*>(cls) + kOffObjectName);
+                const void* entry = getEntry_(nameId);
+                if (entry == nullptr) {
+                    continue;
+                }
+                nameBuffer[0] = L'\0';
+                entryGetName_(entry, nameBuffer);
+                isProxy = isLandscapeProxyClass(nameBuffer);
+                classCache_.store(cls, isProxy);
+                if (!isProxy) {
+                    continue;
+                }
             }
             // A proxy whose info pointer is gone would take the game down with
-            // it: GetHeightAtLocation reads it at +0x18 with no null test. The
-            // streamed proxies are routinely in exactly that state while their
-            // region loads, so the reachability check is not optional.
-            if (!usableProxy(actorBytes)) {
+            // it: GetHeightAtLocation calls through it at +0x18 with no null
+            // test. The streamed proxies are routinely in exactly that state
+            // while their region loads, so the check is not optional - and it
+            // has to capture identity, not just readability.
+            ProxyActor proxy;
+            if (!captureProxy(actorBytes, &proxy)) {
                 continue;
             }
             const int32_t comps =
@@ -322,7 +377,7 @@ bool TerrainSampler::discoverLandscapes(void* world, const FVector& playerLocati
                 groups_[g].comps = comps;
             }
             if (groups_[g].count < kMaxProxiesPerGroup) {
-                groups_[g].actors[groups_[g].count++] = const_cast<char*>(actorBytes);
+                groups_[g].actors[groups_[g].count++] = proxy;
             }
         }
     }
@@ -337,14 +392,25 @@ bool TerrainSampler::discoverLandscapes(void* world, const FVector& playerLocati
 
     // Report each family and what it answers at the player. The split is
     // invisible from inside the game and it is exactly what explains an outer
-    // ring with no heights, so both halves belong in the log.
+    // ring with no heights, so both halves belong in the log. Only on the
+    // (rare) verbose call: discovery runs once per sampling tick now, and the
+    // report costs one height query per family.
+    if (!verbose) {
+        return true;
+    }
     FVector here;
     here.X = playerLocation.X;
     here.Y = playerLocation.Y;
     here.Z = 0.0;
     for (int g = 0; g < groupCount_; ++g) {
         OptionalFloat answer;
-        getHeight_(groups_[g].actors[0], &answer, &here, kHeightfieldComplex);
+        if (groups_[g].count <= 0 || !proxyStillValid(groups_[g].actors[0], verifyEpoch_)) {
+            SN2MM_INFO("terrain group %d: %d prox%s, comps=%d, unreadable at the player", g,
+                       groups_[g].count, groups_[g].count == 1 ? "y" : "ies",
+                       groups_[g].comps);
+            continue;
+        }
+        getHeight_(groups_[g].actors[0].ptr, &answer, &here, kHeightfieldComplex);
         if (answer.isSet != 0) {
             SN2MM_INFO("terrain group %d: %d prox%s, comps=%d, %.1f m at the player", g,
                        groups_[g].count, groups_[g].count == 1 ? "y" : "ies",
@@ -381,20 +447,20 @@ float TerrainSampler::sampleWorld(double xCm, double yCm) {
         ProxyGroup& group = groups_[g];
         for (int i = 0; i < group.count; ++i) {
             // The streamed proxies unload as the player leaves their region, and
-            // an unloaded one has already released the info pointer that
-            // GetHeightAtLocation dereferences at +0x18 without a null test.
+            // an unloaded one has already released the interface object that
+            // GetHeightAtLocation calls through at +0x18 without a null test.
             // Skipping the call is the only safe option; the dead slot is dropped
-            // and the tick re-runs discovery so a later sample sees the current
-            // set.
-            if (!usableProxy(group.actors[i])) {
+            // and the per-tick rediscovery drops it from the list for good.
+            // proxyStillValid compares identity (vtable words), not just
+            // readability - see the crash note on captureProxy.
+            if (!proxyStillValid(group.actors[i], verifyEpoch_)) {
                 group.actors[i] = group.actors[group.count - 1];
                 --group.count;
-                stale_ = true;
                 --i;
                 continue;
             }
             OptionalFloat result;
-            getHeight_(group.actors[i], &result, &location, kHeightfieldComplex);
+            getHeight_(group.actors[i].ptr, &result, &location, kHeightfieldComplex);
             if (result.isSet != 0) {
                 const double z = static_cast<double>(result.value);
                 if (std::fabs(z) < 1.0e9 && (!have || z > best)) {
@@ -405,11 +471,6 @@ float TerrainSampler::sampleWorld(double xCm, double yCm) {
                 break;  // this family answered; its other members would agree
             }
         }
-    }
-    if (stale_) {
-        // Ask again next tick rather than trust a half-empty list: the caller
-        // counts a NaN as "no landscape", and a half list would under-report.
-        return std::nanf("");
     }
     if (!have) {
         return std::nanf("");  // no loaded landscape covers this point
@@ -422,6 +483,9 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
         return;
     }
 
+    // New verification epoch: every proxy re-proves its identity once this tick,
+    // and every sample after that reuses the answer.
+    ++verifyEpoch_;
     // A level change invalidates both the landscape pointers and every cached
     // height: the new world's seabed is a different shape in the same window.
     if (world != lastWorld_) {
@@ -447,7 +511,7 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
         origins_[writeIndex_][1] = playerLocation.Y;
         published_.store(writeIndex_, std::memory_order_release);
 
-        if (!discoverLandscapes(world, playerLocation)) {
+        if (!discoverLandscapes(world, playerLocation, true)) {
             // Not fatal and worth saying once per world: a level with no
             // landscape is normal (the main-menu map, a test map), and the disc
             // simply draws without bathymetry.
@@ -461,18 +525,21 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
                    kTerrainCellCm / 100.0, kTerrainCells, kTerrainCells,
                    kTerrainCells * kTerrainCellCm / 100000.0);
     }
-    if (stale_) {
-        // One of the proxies went away mid-fill. Rebuild the list from the live
-        // world before the next batch of samples; the heights already in the
-        // cache are still valid because they were measured, not inferred.
-        stale_ = false;
-        const int before = groupCount_;
-        if (!discoverLandscapes(world, playerLocation)) {
-            groupCount_ = 0;
-            SN2MM_INFO("terrain: every landscape proxy went away");
-            return;
+    // Rebuild the proxy list from the live level every tick. This is the crash
+    // fix, not a convenience: a cached actor pointer can outlive its actor, and
+    // the query dereferences whatever is at +0x2E8 without a null test. Only the
+    // actors reachable from the level's actor array right now are guaranteed to
+    // be live, so that array is the only trustworthy source for the list.
+    //
+    // The cost is one pass over the level's actors per tick, which the marker
+    // scan already pays for the same reason. The heights already in the cache
+    // stay valid: they were measured, not inferred.
+    if (!discoverLandscapes(world, playerLocation, false)) {
+        if (groupCount_ > 0) {
+            SN2MM_INFO("terrain: no live landscape proxies remain");
         }
-        SN2MM_INFO("terrain: proxies rescanned %d -> %d families", before, groupCount_);
+        groupCount_ = 0;
+        return;
     }
     if (groupCount_ <= 0) {
         return;

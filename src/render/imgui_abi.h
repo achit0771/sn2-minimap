@@ -12,6 +12,7 @@
 // look wrong but nothing will crash - that is the failure mode we want.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace sn2mm {
@@ -25,15 +26,52 @@ using ImU32 = std::uint32_t;
 using ImDrawFlags = int;
 using ImDrawListFlags = int;
 
-// ImGuiIO is huge and version-dependent. We only ever read DisplaySize, which
-// sits at a fixed offset in every ImGui release since 1.60 because ConfigFlags
-// and BackendFlags (two ints) precede it. Reading anything past this would be
-// gambling on the layout, so we stop here.
-struct ImGuiIOHead {
-    int ConfigFlags;
-    int BackendFlags;
-    ImVec2 DisplaySize;
+// ImGuiIO, up to the mouse fields.
+//
+// This used to stop at DisplaySize, with a comment saying anything past it was
+// gambling on the layout. That was true while the layout was a guess. It is not
+// a guess any more: the game ships a PDB, and `tools/pdb_members.py ImGuiIO`
+// dumps all 125 members with their offsets (ImGuiIO is 3032 bytes, 0xBD8). The
+// fields below are copied from that dump, and every offset is pinned by a
+// static_assert so a rebuild against a different ImGui cannot silently read the
+// wrong bytes.
+//
+// Gaps are explicit padding rather than an assumed struct, because the bytes in
+// them belong to fields we do not use - and a struct that simply omitted them
+// would shift everything after it.
+struct ImGuiIO {
+    int ConfigFlags;   // +0x0000
+    int BackendFlags;  // +0x0004
+    ImVec2 DisplaySize;  // +0x0008
+    unsigned char padding0[0x00A8 - 0x0010];  // DisplayFramebufferScale .. BackendLanguageUserData
+
+    unsigned char WantCaptureMouse;     // +0x00A8  bool
+    unsigned char WantCaptureKeyboard;  // +0x00A9  bool
+    unsigned char padding1[0x00C4 - 0x00AA];
+
+    ImVec2 MouseDelta;  // +0x00C4
+    unsigned char padding2[0x00D8 - 0x00CC];  // Ctx pointer at +0x00D0
+
+    ImVec2 MousePos;             // +0x00D8
+    unsigned char MouseDown[5];  // +0x00E0  bool[5], left/right/middle/x1/x2
+    unsigned char padding3[0x00E8 - 0x00E5];
+
+    float MouseWheel;   // +0x00E8
+    float MouseWheelH;  // +0x00EC
+
+    bool wantsMouse() const { return WantCaptureMouse != 0; }
 };
+
+static_assert(offsetof(ImGuiIO, DisplaySize) == 0x0008, "ImGuiIO::DisplaySize moved");
+static_assert(offsetof(ImGuiIO, WantCaptureMouse) == 0x00A8, "ImGuiIO::WantCaptureMouse moved");
+static_assert(offsetof(ImGuiIO, MouseDelta) == 0x00C4, "ImGuiIO::MouseDelta moved");
+static_assert(offsetof(ImGuiIO, MousePos) == 0x00D8, "ImGuiIO::MousePos moved");
+static_assert(offsetof(ImGuiIO, MouseDown) == 0x00E0, "ImGuiIO::MouseDown moved");
+static_assert(offsetof(ImGuiIO, MouseWheel) == 0x00E8, "ImGuiIO::MouseWheel moved");
+
+// The name this struct had while it really was just a head. Kept so the
+// fallback path in Painter::beginFrame() reads the same type as everything else.
+using ImGuiIOHead = ImGuiIO;
 
 inline ImU32 rgba(int r, int g, int b, int a = 255) {
     return (static_cast<ImU32>(a) << 24) | (static_cast<ImU32>(b) << 16) |

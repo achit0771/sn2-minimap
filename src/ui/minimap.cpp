@@ -563,4 +563,42 @@ void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapsh
     drawReadout(painter, l, player, cfg);
 }
 
+bool minimapScreenToWorld(const Painter& painter, const Config& cfg, float screenX, float screenY,
+                          double heading, double* outDx, double* outDy) {
+    if (outDx == nullptr || outDy == nullptr) {
+        return false;
+    }
+    const Layout l = layoutFor(painter, cfg);
+    const double dx = static_cast<double>(screenX) - l.cx;
+    const double dy = static_cast<double>(screenY) - l.cy;
+    if (!insideDisc(dx, dy, l.radius)) {
+        return false;
+    }
+    // One scale for both directions: the disc is circular, so a separate X and Y
+    // ratio would only be needed if the aspect were ever not 1:1 - and it is,
+    // because the radius is a pixel count.
+    const double rangeMetres = cfg.rangeMetres();
+    const double pxPerMetre = l.radius > 0.0f ? l.radius / rangeMetres : 0.0;
+    discToWorld(dx, dy, heading, pxPerMetre, outDx, outDy);
+    return true;
+}
+
+bool minimapDiscGeometry(const Painter& painter, const Config& cfg, float* outCx, float* outCy,
+                         float* outRadius) {
+    if (outCx == nullptr || outCy == nullptr || outRadius == nullptr) {
+        return false;
+    }
+    if (!cfg.visible) {
+        return false;
+    }
+    const Layout l = layoutFor(painter, cfg);
+    if (l.radius <= 0.0f) {
+        return false;
+    }
+    *outCx = l.cx;
+    *outCy = l.cy;
+    *outRadius = l.radius;
+    return true;
+}
+
 }  // namespace sn2mm

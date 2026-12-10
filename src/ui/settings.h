@@ -1,4 +1,4 @@
-// settings.h - the one mutable Config, plus the keyboard that edits it.
+// settings.h - the one mutable Config, plus the input that edits it.
 //
 // Everything above the drawing code used to read a `const Config`, which meant
 // "changing the size" was a recompile. The config now lives here, is written by
@@ -9,7 +9,10 @@
 // why there is no atomics noise around a handful of floats.
 #pragma once
 
+#include "game/game.h"
+#include "render/draw.h"
 #include "ui/config.h"
+#include "ui/input.h"
 
 namespace sn2mm {
 
@@ -23,22 +26,36 @@ Config& settings();
 // which is not fatal: `settings()` is left holding usable values either way.
 bool settingsInit();
 
-// Reads the keyboard once per frame and applies the overlay's own bindings:
+// Reads the keyboard and the pointer once per frame and applies the overlay's
+// own bindings:
 //
-//   M          show / hide the whole overlay
-//   N          cycle the zoom stops (kZoomStopsMetres)
+//   M            show / hide the whole overlay
+//   N            cycle the zoom stops (kZoomStopsMetres)
+//   wheel        zoom in / out, one stop per notch
 //
-// Must be called from the render detour, before minimapDraw(), on the same
-// thread. Reads the game's window focus, so keys typed into another application
-// do not reach the overlay.
+// Must be called from the render detour, after pointerSample(), before
+// minimapDraw(), on the same thread. Reads the game's window focus, so keys
+// typed into another application do not reach the overlay.
 //
-// Deliberately no mouse wheel. The two obvious routes are both worse than they
-// look: ImGuiIO carries MouseWheel but only DisplaySize has a layout we can
-// justify relying on, and reading a version-dependent offset tens of bytes into
-// that struct would be a crash waiting for the next game patch; a WH_MOUSE_LL
-// hook would work but installs a process-wide global input hook, which is
-// exactly the shape anti-cheat heuristics look for. N is one keypress either
-// way, and it works.
-void settingsTick();
+// The mouse used to be out of reach here, and the old comment in this file said
+// why: reading a version-dependent offset into ImGuiIO was a crash waiting for
+// the next patch. That reasoning no longer holds - the game ships a PDB, the
+// offsets are dumped from it and pinned by static_assert in render/imgui_abi.h,
+// and ui/input.cpp verifies the result against the OS cursor every frame instead
+// of trusting it.
+void settingsTick(const PointerState& pointer);
+
+// Handles a click that landed on the disc: converts it from client pixels into
+// an offset from the player, in metres, and reports it.
+//
+// Right now it only logs, and that is deliberate. The conversion is the part
+// worth proving first - a mirrored or rotated inverse still produces a plausible
+// looking number, so the log line is checked against a known landmark before
+// anything is built on top of it. Panning, zooming and dropping a marker all
+// hang off the same call.
+//
+// Called from the render thread, after the painter knows the frame's size, which
+// is what makes the disc's centre and radius available here at all.
+void settingsMapClick(const Painter& painter, const PlayerState& player, const PointerState& pointer);
 
 }  // namespace sn2mm

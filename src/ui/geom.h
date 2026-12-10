@@ -147,4 +147,40 @@ inline bool markerVisible(const MarkerPlacement& p, bool clampToRim) {
     return clampToRim || !p.onRim;
 }
 
+// Disc-space offset -> world-space offset, in metres. The exact inverse of
+// worldToDisc(), which is what makes a click on the disc into a position in the
+// world.
+//
+// Written as its own function rather than by inverting the rotation inline at the
+// call site: the click path is the one place where a transposed rotation still
+// looks plausible - a wrong handedness mirrors the map, so clicking a beacon
+// would report a point the same distance away on the other side - and a mirrored
+// answer is indistinguishable from a correct one without a test.
+//
+// `pxPerMetre` is radiusPx / metresPerRadius, the same scale placeMarker() uses.
+inline void discToWorld(double px, double py, double heading, double pxPerMetre, double* outDx,
+                        double* outDy) {
+    const double c = std::cos(heading);
+    const double s = std::sin(heading);
+    // Undo the screen axes first: right was +X, ahead was -Y.
+    const double right = px;
+    const double ahead = -py;
+    const double scale = pxPerMetre != 0.0 ? 1.0 / pxPerMetre : 0.0;
+    const double rightM = right * scale;
+    const double aheadM = ahead * scale;
+    // Then the rotation, which is the transpose of worldToDisc's.
+    *outDx = c * aheadM - s * rightM;
+    *outDy = s * aheadM + c * rightM;
+}
+
+// Is a screen offset from the disc centre inside the disc?
+//
+// The rim is inclusive: a marker clamped to the rim is at radius - 1.5, and a
+// click exactly on the border reads as "on the map" to a player, so excluding it
+// would make the outermost pixel ring dead for no reason.
+inline bool insideDisc(double px, double py, double radiusPx) {
+    const double limit = radiusPx > 0.0 ? radiusPx : 0.0;
+    return px * px + py * py <= limit * limit;
+}
+
 }  // namespace sn2mm

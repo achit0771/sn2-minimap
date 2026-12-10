@@ -34,6 +34,9 @@ add_library(sn2minimap SHARED
     src/render/terrain_draw.cpp
     src/ui/minimap.cpp
     src/ui/settings.cpp
+    src/ui/input.cpp
+    src/ui/mousehook.cpp
+    src/ui/gamewindow.cpp
     src/ui/configfile.cpp
     src/util/log.cpp
     src/util/json.cpp

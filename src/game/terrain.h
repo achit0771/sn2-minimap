@@ -135,6 +135,65 @@ inline float terrainHeightAt(const TerrainSnapshot& view, double xCm, double yCm
     return sum / weight;
 }
 
+// A landscape actor plus the identity it had when it was verified.
+//
+// The two vtable words are what make a cached pointer safe to call into. A
+// streamed proxy that was freed and had its address reused by another object is
+// still readable, still has a plausible component array, and still points at
+// something for the query to call through - which is exactly how the first
+// version took the game down (ILandscapeSplineInterface::GetLandscapeInfo, pure
+// virtual, called from ALandscapeProxy::GetHeightAtLocation). Comparing the
+// vtable words turns "reads like a proxy" into "is this proxy".
+struct ProxyActor {
+    void* ptr = nullptr;
+    // ALandscapeProxy's own vtable (first word of the UObject).
+    void* vtable = nullptr;
+    // Vtable of the ILandscapeSplineInterface subobject at +0x2E8. The height
+    // query calls through it at +0x18 without a null test.
+    void* splineVtable = nullptr;
+    // Tick this entry was last verified in. Verification is a VirtualQuery system
+    // call and a fill issues thousands of samples per tick, so the answer is
+    // reused within a tick. It cannot be reused across one: the game thread does
+    // not free actors while our own code is running, but it does between ticks.
+    uint64_t checkedTick = 0;
+};
+
+// Memo of "is this UClass a landscape proxy", keyed by the class pointer.
+//
+// A UClass pointer is stable for the life of the process, so the answer never has
+// to be recomputed - and that matters because discovery now runs once per tick
+// over every actor in the level (~19k of them) to guarantee the proxy list comes
+// from live objects. Without the memo that is an FName resolution per actor per
+// tick; with it, a pointer compare for all but the few hundred distinct classes.
+//
+// Linear search on purpose: the class set is tiny and this is called from the game
+// thread only, where a 512-entry scan is far cheaper than the FName lookup it
+// replaces.
+struct ProxyClassCache {
+    static constexpr int kSlots = 512;
+    const void* classes[kSlots] = {};
+    bool verdict[kSlots] = {};
+    int used = 0;
+
+    bool lookup(const void* cls, bool* out) const {
+        for (int i = 0; i < used; ++i) {
+            if (classes[i] == cls) {
+                *out = verdict[i];
+                return true;
+            }
+        }
+        return false;
+    }
+    void store(const void* cls, bool isProxy) {
+        if (used >= kSlots) {
+            return;  // full: extra classes just fall back to a name lookup
+        }
+        classes[used] = cls;
+        verdict[used] = isProxy;
+        ++used;
+    }
+};
+
 class TerrainSampler {
 public:
     bool init(uintptr_t moduleBase);
@@ -159,7 +218,10 @@ public:
     float rawHeightAt(double xCm, double yCm) { return sampleWorld(xCm, yCm); }
 
 private:
-    bool discoverLandscapes(void* world, const FVector& playerLocation);
+    // `verbose` logs each family and what it answers at the player. Discovery
+    // now runs once per sampling tick, so that has to be off by default - the
+    // walk is the safety mechanism, and a log line per tick would bury the log.
+    bool discoverLandscapes(void* world, const FVector& playerLocation, bool verbose);
     // Height at a world XY, in centimetres, or NaN when no landscape covers it.
     float sampleWorld(double xCm, double yCm);
     void publish(int64_t playerCellX, int64_t playerCellY);
@@ -196,7 +258,7 @@ private:
     // shallow proxy already had.
     static constexpr int kMaxProxiesPerGroup = 32;
     struct ProxyGroup {
-        void* actors[kMaxProxiesPerGroup] = {};
+        ProxyActor actors[kMaxProxiesPerGroup] = {};
         int count = 0;
         int32_t comps = 0;
     };
@@ -204,10 +266,15 @@ private:
     int groupCount_ = 0;
     // Which group answered last, so the common case is one call.
     int lastGoodGroup_ = 0;
-    // Set when a sample found its proxy freed. The tick re-runs discovery on the
-    // spot; without it a streamed region unloading would leave a dead slot in
-    // the list until the next level change.
-    bool stale_ = false;
+    // Bumped once per tick. Proxy verification (a VirtualQuery per pointer) is
+    // cached against it, so a fill costs one check per proxy per tick rather than
+    // one per sample - which at 13 proxies and thousands of samples per tick was
+    // the difference between a 28 ms stall and none.
+    uint64_t verifyEpoch_ = 0;
+    // "Is this UClass a landscape proxy", memoised by class pointer. The class
+    // set is fixed, so this is warm after the first tick and discovery can then
+    // run every tick for the price of a pointer compare per actor.
+    ProxyClassCache classCache_;
 
     // World-cell cache. `tags_` holds the packed (gx, gy) each slot was filled
     // from, so a slot that has been reused by a different cell is detectable

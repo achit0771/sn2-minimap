@@ -25,4 +25,31 @@ namespace sn2mm {
 void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers,
                  const TerrainSnapshot& terrain, const Config& cfg);
 
+// Converts a client-pixel point into an offset from the player, in metres.
+//
+// The exact inverse of the transform that places the markers, so a click on a
+// dot reports the dot's position and not a mirrored or rotated guess. Returns
+// false when the point is outside the disc - the caller then knows the click was
+// not aimed at the map at all, which is the difference between "pan the map" and
+// "the player clicked the world".
+//
+// Lives here rather than in the click handler because the layout (centre and
+// radius) is computed by the drawing code from the config, and a second copy of
+// that arithmetic is exactly how a hit-test drifts out of sync with what is
+// drawn.
+bool minimapScreenToWorld(const Painter& painter, const Config& cfg, float screenX, float screenY,
+                         double heading, double* outDx, double* outDy);
+
+// The disc's geometry in client pixels, for code outside the drawing path.
+//
+// Exists so the input hook can be told where to swallow mouse events without
+// duplicating layoutFor(): the circle the mod tells the hook about and the
+// circle it draws have to be the same circle, or a player clicks a pixel the
+// map calls its own and watches the camera turn anyway.
+//
+// Returns false when the map is not on screen at all (hidden), in which case
+// nothing should be swallowed.
+bool minimapDiscGeometry(const Painter& painter, const Config& cfg, float* outCx, float* outCy,
+                         float* outRadius);
+
 }  // namespace sn2mm

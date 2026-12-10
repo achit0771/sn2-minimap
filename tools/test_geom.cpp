@@ -276,6 +276,90 @@ int main() {
         checkNear("widest zoom matches the 400 m cull", cfg.rangeMetres(), 400.0, 1e-6);
     }
 
+    // discToWorld is the inverse of worldToDisc, and it exists for the click
+    // path: a click on the disc has to become a world position. Round-tripping is
+    // the only check that catches the one failure that actually ships - a
+    // transposed rotation, which mirrors the map and reports a point the right
+    // distance away on the wrong side. That looks perfectly correct in isolation,
+    // so it is checked at several headings where a mirror cannot coincide with
+    // the truth.
+    {
+        const double headings[] = {0.0, 45.0, 90.0, 137.0, 180.0, 270.0, 351.0};
+        const double offsets[][2] = {{0.0, -50.0}, {50.0, 0.0}, {0.0, 50.0},
+                                     {-50.0, 0.0}, {30.0, -40.0}, {-12.5, 71.0}};
+        for (double compass : headings) {
+            const double h = headingForCompass(compass);
+            for (const auto& off : offsets) {
+                const double dx = off[0];
+                const double dy = off[1];
+                float px = 0.0f;
+                float py = 0.0f;
+                sn2mm::worldToDisc(dx, dy, h, 100.0, &px, &py);
+                double bx = 0.0;
+                double by = 0.0;
+                sn2mm::discToWorld(px, py, h, 100.0, &bx, &by);
+                checkNear("discToWorld round-trips X", bx, dx, 1e-2);
+                checkNear("discToWorld round-trips Y", by, dy, 1e-2);
+            }
+        }
+
+        // Concretely at the north-facing heading, so a failure reads as a bug and
+        // not as an arithmetic tolerance problem: screen up is world -Y (north),
+        // screen right is +X (east). The scale here is 100 px per metre, so 25 px
+        // off centre is a quarter of a metre - quoting 25 m would only pass if the
+        // scale were silently ignored, which is exactly the bug this pins.
+        double bx = 0.0;
+        double by = 0.0;
+        sn2mm::discToWorld(0.0, -2500.0, headingForCompass(0.0), 100.0, &bx, &by);
+        checkNear("screen up -> world north", bx, 0.0, 1e-6);
+        checkNear("screen up -> world -Y", by, -25.0, 1e-6);
+        sn2mm::discToWorld(2500.0, 0.0, headingForCompass(0.0), 100.0, &bx, &by);
+        checkNear("screen right -> world east", bx, 25.0, 1e-6);
+        checkNear("screen right -> no world Y", by, 0.0, 1e-6);
+        // A quarter metre is not a rounding artifact: the scale really is applied.
+        sn2mm::discToWorld(0.0, -25.0, headingForCompass(0.0), 100.0, &bx, &by);
+        checkNear("25 px at 100 px/m is 0.25 m", by, -0.25, 1e-9);
+
+        // A zero scale must not divide by zero into infinity; it returns 0, which
+        // callers treat as "no mapping" alongside insideDisc() being false.
+        sn2mm::discToWorld(10.0, 10.0, 0.0, 0.0, &bx, &by);
+        checkNear("zero scale gives finite X", bx, 0.0, 1e-9);
+        checkNear("zero scale gives finite Y", by, 0.0, 1e-9);
+    }
+
+    // The click test itself. Inclusive rim on purpose: markers clamp to radius -
+    // 1.5, so a click on the outermost ring has to count as inside or that ring is
+    // dead.
+    {
+        if (!sn2mm::insideDisc(0.0, 0.0, 100.0)) {
+            std::printf("FAIL %-46s centre rejected\n", "insideDisc centre");
+            ++g_failures;
+        }
+        if (!sn2mm::insideDisc(0.0, -99.5, 100.0)) {
+            std::printf("FAIL %-46s rim rejected\n", "insideDisc just inside rim");
+            ++g_failures;
+        }
+        if (!sn2mm::insideDisc(100.0, 0.0, 100.0)) {
+            std::printf("FAIL %-46s exact rim rejected\n", "insideDisc exactly on rim");
+            ++g_failures;
+        }
+        if (sn2mm::insideDisc(0.0, -101.0, 100.0)) {
+            std::printf("FAIL %-46s outside accepted\n", "insideDisc just outside rim");
+            ++g_failures;
+        }
+        // Corners of the bounding box are outside the disc: this is the check that
+        // separates a real disc hit test from a rect one, which would light up the
+        // whole square and make clicks land on empty water.
+        if (sn2mm::insideDisc(80.0, 80.0, 100.0)) {
+            std::printf("FAIL %-46s box corner accepted\n", "insideDisc box corner");
+            ++g_failures;
+        }
+        if (sn2mm::insideDisc(5.0, 5.0, 0.0)) {
+            std::printf("FAIL %-46s zero radius accepted\n", "insideDisc zero radius");
+            ++g_failures;
+        }
+    }
+
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);
         return 1;

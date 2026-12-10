@@ -31,7 +31,10 @@
 #include "game/terrain.h"
 #include "offsets.h"
 #include "render/draw.h"
+#include "ui/input.h"
+#include "ui/gamewindow.h"
 #include "ui/minimap.h"
+#include "ui/mousehook.h"
 #include "ui/settings.h"
 #include "util/log.h"
 
@@ -146,22 +149,37 @@ void detourTick(void* self, float deltaSeconds) {
 // The render thread. The loader calls this immediately before ImGui::Render, so
 // everything appended to the draw list is turned into vertices this frame.
 //
-// `draw_list` is the live foreground list; `io` is the loader's head-of-ImGuiIO
-// pointer, unused here because the client rect of the game window is the trusted
-// source for the disc's layout (see Painter::width()).
+// `draw_list` is the live foreground list; `io` is the live ImGuiIO pointer the
+// loader hands to every draw callback. The disc's layout still comes from the
+// client rect (see Painter::width()), but the *pointer* comes from here: ImGui's
+// own MousePos is the only position that agrees with the draw list we append to.
 void drawCallback(void* drawList, void* io, void* user) {
-    (void)io;
     (void)user;
     if (!g_active.load(std::memory_order_relaxed)) {
         return;
     }
 
-    // Input first: M decides whether anything is drawn this frame at all, and
-    // the zoom stop has to be settled before the markers are placed against it.
-    // Both run here because this is the only code the mod runs on the render
-    // thread, and the config is not thread-safe by design (one writer, one
-    // thread).
-    settingsTick();
+    // Input first: M decides whether anything is drawn this frame at all, the
+    // wheel moves the zoom stop, and the stop has to be settled before the
+    // markers are placed against it. All of it runs here because this is the only
+    // code the mod runs on the render thread, and the config is not thread-safe
+    // by design (one writer, one thread).
+    //
+    // pointerSample always fills the struct; its return value says whether the
+    // position is usable this frame (cursor over the game window). When it is not,
+    // the state is passed through anyway - the buttons are already cleared, so
+    // settingsTick sees a pointer that is simply not over anything.
+    const PointerState* pointer = nullptr;
+    pointerSample(io, &pointer);
+    if (pointer != nullptr) {
+        // Confirms the cursor converts into a point inside the client rect, i.e.
+        // that the mouse is in the same space as the draw list.
+        pointerVerify();
+        settingsTick(*pointer);
+    } else {
+        static const PointerState none;
+        settingsTick(none);
+    }
 
     g_painter.beginFrame(drawList);
     // Snapshot once per frame: the scan buffer can flip underneath us between
@@ -173,6 +191,34 @@ void drawCallback(void* drawList, void* io, void* user) {
     // only stable while the copy came from one consistent publication.
     const TerrainSnapshot terrain = g_terrain.snapshot();
     minimapDraw(g_painter, g_reader.player(), markers, terrain, settings());
+    // After the painter has a size, because the disc's centre and radius come
+    // from it - a click handler that ran before this would use last frame's
+    // geometry on the frame the window is resized.
+    if (pointer != nullptr) {
+        settingsMapClick(g_painter, g_reader.player(), *pointer);
+    }
+    // Tell the input hook which pixels belong to the map, so a click or drag
+    // there does not also turn the camera. Published every frame because the
+    // disc moves with the window and disappears with the map; the hook needs the
+    // current circle, not the one from when the mod loaded.
+    {
+        float cx = 0.0f;
+        float cy = 0.0f;
+        float r = 0.0f;
+        bool consuming = false;
+        if (minimapDiscGeometry(g_painter, settings(), &cx, &cy, &r)) {
+            POINT origin{static_cast<LONG>(cx), static_cast<LONG>(cy)};
+            const HWND hwnd = gameWindow();
+            if (hwnd != nullptr && ClientToScreen(hwnd, &origin)) {
+                mouseHookSetConsumeDisc(true, static_cast<float>(origin.x),
+                                        static_cast<float>(origin.y), r);
+                consuming = true;
+            }
+        }
+        if (!consuming) {
+            mouseHookSetConsumeDisc(false, 0.0f, 0.0f, 0.0f);
+        }
+    }
 
     const uint64_t n = g_frameCount.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n == 1) {

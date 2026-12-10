@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "offsets.h"
+#include "ui/gamewindow.h"
 #include "util/log.h"
 
 namespace sn2mm {
@@ -61,73 +62,13 @@ bool Painter::init(uintptr_t moduleBase) {
 
 namespace {
 
-// Width and height of this process's main window, in client pixels, or false if
-// no such window could be found.
+// Width and height of this process's main window, in client pixels.
 //
-// This exists because ImGuiIO::DisplaySize cannot be trusted here: it reads
-// 3840x2160 while the client area is 1706x1066. The window's client rect is
-// ground truth - a disc configured 220 units across measures 219 px on a
-// screenshot of that window - so the window is asked directly instead of
-// interpreting ImGui's struct layout, which differs between builds anyway.
-bool clientSizeOf(void** cachedWindow, float* outW, float* outH) {
-    // A cached handle is reused only while the window is still alive; the game
-    // recreates its window when the player changes display mode.
-    HWND hwnd = static_cast<HWND>(*cachedWindow);
-    if (hwnd != nullptr && !IsWindow(hwnd)) {
-        *cachedWindow = nullptr;
-        hwnd = nullptr;
-    }
-
-    if (hwnd == nullptr) {
-        struct Search {
-            DWORD pid;
-            HWND best;
-            long bestArea;
-        } search{GetCurrentProcessId(), nullptr, 0};
-
-        EnumWindows(
-            [](HWND candidate, LPARAM param) -> BOOL {
-                auto* s = reinterpret_cast<Search*>(param);
-                DWORD owner = 0;
-                GetWindowThreadProcessId(candidate, &owner);
-                if (owner != s->pid || !IsWindowVisible(candidate)) {
-                    return TRUE;
-                }
-                // Skip our own helper console and any tool window; the game
-                // window is the one with a client area big enough to draw in.
-                RECT rc{};
-                if (!GetClientRect(candidate, &rc)) {
-                    return TRUE;
-                }
-                const long area = (rc.right - rc.left) * (rc.bottom - rc.top);
-                if (area > s->bestArea) {
-                    s->bestArea = area;
-                    s->best = candidate;
-                }
-                return TRUE;
-            },
-            reinterpret_cast<LPARAM>(&search));
-
-        hwnd = search.best;
-        if (hwnd == nullptr) {
-            return false;
-        }
-        *cachedWindow = hwnd;
-    }
-
-    RECT rc{};
-    if (!GetClientRect(hwnd, &rc)) {
-        return false;
-    }
-    const float w = static_cast<float>(rc.right - rc.left);
-    const float h = static_cast<float>(rc.bottom - rc.top);
-    if (w < 2.0f || h < 2.0f) {
-        return false;
-    }
-    *outW = w;
-    *outH = h;
-    return true;
-}
+// The rule lives in ui/gamewindow.cpp so the mouse layer and the painter cannot
+// drift apart; it was duplicated once and both copies picked the loader's helper
+// console. The client rect is ground truth because ImGuiIO::DisplaySize is the
+// framebuffer (3840x2160 while the client is 2560x1600 at 150%).
+bool clientSizeOf(float* outW, float* outH) { return gameClientSize(outW, outH); }
 
 }  // namespace
 
@@ -145,7 +86,7 @@ void Painter::beginFrame(void* drawList) {
     // Prefer the window's own client rect; fall back to ImGui's opinion only if
     // the window cannot be found (which would be a surprise, but a wrong fallback
     // is better than no anchor at all).
-    const bool fromWindow = clientSizeOf(&gameWindow_, &width_, &height_);
+    bool fromWindow = clientSizeOf(&width_, &height_);
     clientSizeValid_ = fromWindow;
     if (!fromWindow && getIO_ != nullptr) {
         const ImGuiIOHead* io = getIO_();

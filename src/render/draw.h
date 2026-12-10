@@ -79,10 +79,8 @@ private:
     float width_ = 1920.0f;
     float height_ = 1080.0f;
     bool clientSizeValid_ = false;
-    // Cached from the first successful lookup: the process's main window does
-    // not change identity mid-session, and re-enumerating windows every frame
-    // would be a syscall per frame for no reason.
-    void* gameWindow_ = nullptr;
+    // The window handle lives in ui/gamewindow.cpp now, shared with the mouse
+    // layer so both agree on which window is the game's.
     // Font size the game's own draw list is set to. Read back every frame in
     // beginFrame(); textSized() uses it as the reference for scaling.
     float baseTextSize_ = 13.0f;
