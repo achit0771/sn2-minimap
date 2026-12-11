@@ -1,0 +1,152 @@
+{
+  "profile": "hd",
+  "tileUrl": "https://tiles.map.subnauticawiki.com/{z}/{x}/{y}.webp",
+  "tileUrlDev": "https://subnautica2.gg/tiles/{z}/{x}/{y}.webp",
+  "minZoom": 8,
+  "maxZoom": 14,
+  "initialZoom": 9.5,
+  "startLng": -0.82860167,
+  "startLat": 0.71755327,
+  "boundsCenterLng": -0.68317934,
+  "boundsCenterLat": 0.84755327,
+  "lifepodLng": -1.20463562,
+  "lifepodLat": 0.72153346,
+  "sn2ggInitialZoom": 11,
+  "projection": {
+    "mode": "webMercatorPixels",
+    "zoom": 15,
+    "refZoom": 15,
+    "tileSize": 256,
+    "canvasGlobalPixelOrigin": {
+      "x": 4161536,
+      "y": 4161536
+    },
+    "worldBounds": {
+      "xMin": -430000,
+      "yMin": 259999.66666666666,
+      "xMax": -30000,
+      "yMax": 555000.3333333334
+    },
+    "fullScale": 0.12,
+    "maskBBox": {
+      "x": 6164,
+      "y": 13433,
+      "width": 34688,
+      "height": 15661
+    },
+    "imageScale": 0.9446494464944649,
+    "imageOffset": {
+      "x": 0,
+      "y": 8987
+    }
+  },
+  "worldBounds": {
+    "xMin": -430000,
+    "yMin": 260000,
+    "xMax": -30000,
+    "yMax": 555000
+  },
+  "referencePoints": [
+    {
+      "id": "lifepod",
+      "nameEn": "Lifepod",
+      "gameX": -337109,
+      "gameY": 433224,
+      "hdLng": -1.20463562,
+      "hdLat": 0.72153346,
+      "predLng": -1.20424264,
+      "predLat": 0.72242306,
+      "residualLng": 0.00039298,
+      "residualLat": 0.0008896,
+      "residualAbs": 0.00097254,
+      "role": "fit"
+    },
+    {
+      "id": "welcome_center",
+      "nameEn": "Welcome Center",
+      "gameX": -332590,
+      "gameY": 439701,
+      "hdLng": -1.18314281,
+      "hdLat": 0.6934633,
+      "predLng": -1.18225863,
+      "predLat": 0.69091619,
+      "residualLng": 0.00088418,
+      "residualLat": -0.00254711,
+      "residualAbs": 0.00269621,
+      "role": "fit"
+    },
+    {
+      "id": "camp_one",
+      "nameEn": "Camp One",
+      "gameX": -324643,
+      "gameY": 411832,
+      "hdLng": -1.14490382,
+      "hdLat": 0.83887785,
+      "predLng": -1.14359811,
+      "predLat": 0.82648123,
+      "residualLng": 0.00130571,
+      "residualLat": -0.01239662,
+      "residualAbs": 0.01246519,
+      "role": "fit"
+    },
+    {
+      "id": "old_habitat",
+      "nameEn": "Old Habitat",
+      "gameX": -337110,
+      "gameY": 394978,
+      "hdLng": -1.20465673,
+      "hdLat": 0.899829,
+      "predLng": -1.20424751,
+      "predLat": 0.90846308,
+      "residualLng": 0.00040922,
+      "residualLat": 0.00863408,
+      "residualAbs": 0.00864377,
+      "role": "fit"
+    },
+    {
+      "id": "observatory",
+      "nameEn": "Observatory",
+      "gameX": -231345,
+      "gameY": 431629,
+      "hdLng": -0.63199898,
+      "hdLat": 0.75496905,
+      "predLng": -0.68972249,
+      "predLat": 0.73018179,
+      "residualLng": -0.05772351,
+      "residualLat": -0.02478726,
+      "residualAbs": 0.06282047,
+      "role": "fit"
+    },
+    {
+      "id": "wu_lianghai",
+      "nameEn": "Wu \"Wu\" Lianghai",
+      "gameX": -337471,
+      "gameY": 393420,
+      "hdLng": -1.20600628,
+      "hdLat": 0.91604312,
+      "predLng": -1.2060037,
+      "predLat": 0.91604147,
+      "residualLng": 0.00000258,
+      "residualLat": -0.00000165,
+      "residualAbs": 0.00000307,
+      "role": "fit"
+    },
+    {
+      "id": "hydroelectric_turbine",
+      "nameEn": "Hydroelectric Turbine",
+      "gameX": -324381,
+      "gameY": 397253,
+      "hdLng": -1.19948244,
+      "hdLat": 0.88002997,
+      "predLng": -1.14232353,
+      "predLat": 0.89739705,
+      "residualLng": 0.05715891,
+      "residualLat": 0.01736708,
+      "residualAbs": 0.05973906,
+      "role": "validate"
+    }
+  ],
+  "maxResidual": 0.06282047,
+  "maxFitResidual": 0.06282047,
+  "builtAt": "2026-08-26T17:39:44.348Z"
+}
