@@ -16,6 +16,7 @@
 
 #include "offsets.h"
 #include "util/log.h"
+#include "util/symbols.h"
 
 namespace sn2mm {
 
@@ -266,11 +267,12 @@ double elapsedUs(const LARGE_INTEGER& start) {
 bool TerrainSampler::init(uintptr_t moduleBase) {
     base_ = moduleBase;
 
-    getEntry_ = reinterpret_cast<FnGetEntry>(moduleBase + rva::RVA_FName_GetEntry);
-    entryGetName_ =
-        reinterpret_cast<FnEntryGetName>(moduleBase + rva::RVA_FNameEntry_GetName);
+    getEntry_ = reinterpret_cast<FnGetEntry>(
+        symbolAddress(moduleBase, rva::RVA_FName_GetEntry, nullptr));
+    entryGetName_ = reinterpret_cast<FnEntryGetName>(
+        symbolAddress(moduleBase, rva::RVA_FNameEntry_GetName, nullptr));
     getHeight_ = reinterpret_cast<FnGetHeightAtLocation>(
-        moduleBase + rva::RVA_LandscapeProxy_GetHeightAtLocation);
+        symbolAddress(moduleBase, rva::RVA_LandscapeProxy_GetHeightAtLocation, nullptr));
 
     ready_ = getEntry_ != nullptr && entryGetName_ != nullptr && getHeight_ != nullptr;
     if (!ready_) {

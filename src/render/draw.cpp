@@ -7,6 +7,7 @@
 #include "offsets.h"
 #include "ui/gamewindow.h"
 #include "util/log.h"
+#include "util/symbols.h"
 
 namespace sn2mm {
 
@@ -19,8 +20,8 @@ constexpr std::ptrdiff_t kDrawListSharedDataOffset = 0x38;
 constexpr std::ptrdiff_t kSharedDataFontSizeOffset = 0x20;
 
 template <typename T>
-T resolve(uintptr_t base, uintptr_t rva, const char* name) {
-    T fn = reinterpret_cast<T>(base + rva);
+T resolve(uintptr_t base, uintptr_t rva, const char* name, const char* loaderName) {
+    T fn = reinterpret_cast<T>(symbolAddress(base, rva, loaderName));
     if (fn == nullptr) {
         SN2MM_ERROR("failed to resolve %s (rva 0x%llX)", name,
                     static_cast<unsigned long long>(rva));
@@ -31,25 +32,36 @@ T resolve(uintptr_t base, uintptr_t rva, const char* name) {
 }  // namespace
 
 bool Painter::init(uintptr_t moduleBase) {
-    getForegroundDrawList_ =
-        resolve<FnGetForegroundDrawList>(moduleBase, rva::RVA_ImGui_GetForegroundDrawList,
-                                         "ImGui::GetForegroundDrawList");
-    getIO_ = resolve<FnGetIO>(moduleBase, rva::RVA_ImGui_GetIO, "ImGui::GetIO");
-    addLine_ = resolve<FnAddLine>(moduleBase, rva::RVA_ImDrawList_AddLine, "AddLine");
-    addCircle_ = resolve<FnAddCircle>(moduleBase, rva::RVA_ImDrawList_AddCircle, "AddCircle");
+    getForegroundDrawList_ = resolve<FnGetForegroundDrawList>(
+        moduleBase, rva::RVA_ImGui_GetForegroundDrawList, "ImGui::GetForegroundDrawList",
+        "ImGui::GetForegroundDrawList");
+    getIO_ = resolve<FnGetIO>(moduleBase, rva::RVA_ImGui_GetIO, "ImGui::GetIO", "ImGui::GetIO");
+    addLine_ = resolve<FnAddLine>(moduleBase, rva::RVA_ImDrawList_AddLine, "AddLine",
+                                  "ImDrawList::AddLine");
+    addCircle_ = resolve<FnAddCircle>(moduleBase, rva::RVA_ImDrawList_AddCircle, "AddCircle",
+                                      "ImDrawList::AddCircle");
     addCircleFilled_ = resolve<FnAddCircleFilled>(moduleBase, rva::RVA_ImDrawList_AddCircleFilled,
-                                                  "AddCircleFilled");
-    addRect_ = resolve<FnAddRect>(moduleBase, rva::RVA_ImDrawList_AddRect, "AddRect");
+                                                  "AddCircleFilled", "ImDrawList::AddCircleFilled");
+    addRect_ = resolve<FnAddRect>(moduleBase, rva::RVA_ImDrawList_AddRect, "AddRect",
+                                  "ImDrawList::AddRect");
     addRectFilled_ = resolve<FnAddRectFilled>(moduleBase, rva::RVA_ImDrawList_AddRectFilled,
-                                              "AddRectFilled");
-    addTriangleFilled_ = resolve<FnAddTriangleFilled>(moduleBase, rva::RVA_ImDrawList_AddTriangleFilled,
-                                                      "AddTriangleFilled");
-    addPolyline_ = resolve<FnAddPolyline>(moduleBase, rva::RVA_ImDrawList_AddPolyline, "AddPolyline");
-    addConvexPolyFilled_ = resolve<FnAddConvexPolyFilled>(
-        moduleBase, rva::RVA_ImDrawList_AddConvexPolyFilled, "AddConvexPolyFilled");
-    addText_ = resolve<FnAddText>(moduleBase, rva::RVA_ImDrawList_AddText, "AddText");
-    calcTextSize_ = resolve<FnCalcTextSize>(moduleBase, rva::RVA_ImGui_CalcTextSize, "CalcTextSize");
-    pathArcTo_ = resolve<FnPathArcTo>(moduleBase, rva::RVA_ImDrawList_PathArcTo, "PathArcTo");
+                                              "AddRectFilled", "ImDrawList::AddRectFilled");
+    addTriangleFilled_ =
+        resolve<FnAddTriangleFilled>(moduleBase, rva::RVA_ImDrawList_AddTriangleFilled,
+                                     "AddTriangleFilled", "ImDrawList::AddTriangleFilled");
+    addPolyline_ = resolve<FnAddPolyline>(moduleBase, rva::RVA_ImDrawList_AddPolyline, "AddPolyline",
+                                          "ImDrawList::AddPolyline");
+    addConvexPolyFilled_ =
+        resolve<FnAddConvexPolyFilled>(moduleBase, rva::RVA_ImDrawList_AddConvexPolyFilled,
+                                       "AddConvexPolyFilled", "ImDrawList::AddConvexPolyFilled");
+    addText_ = resolve<FnAddText>(moduleBase, rva::RVA_ImDrawList_AddText, "AddText",
+                                  "ImDrawList::AddText");
+    // CalcTextSize is the one ImGui call the loader has no symbol for: it is
+    // used to centre the readout, so it stayed out of the loader's table.
+    calcTextSize_ = resolve<FnCalcTextSize>(moduleBase, rva::RVA_ImGui_CalcTextSize, "CalcTextSize",
+                                            nullptr);
+    pathArcTo_ = resolve<FnPathArcTo>(moduleBase, rva::RVA_ImDrawList_PathArcTo, "PathArcTo",
+                                      "ImDrawList::PathArcTo");
 
     const bool ok = getForegroundDrawList_ != nullptr && getIO_ != nullptr && addLine_ != nullptr &&
                     addCircle_ != nullptr && addCircleFilled_ != nullptr && addRect_ != nullptr &&

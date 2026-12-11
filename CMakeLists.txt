@@ -39,6 +39,7 @@ add_library(sn2minimap SHARED
     src/ui/gamewindow.cpp
     src/ui/configfile.cpp
     src/util/log.cpp
+    src/util/symbols.cpp
     src/util/json.cpp
 )
 

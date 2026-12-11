@@ -37,6 +37,7 @@
 #include "ui/mousehook.h"
 #include "ui/settings.h"
 #include "util/log.h"
+#include "util/symbols.h"
 
 namespace sn2mm {
 
@@ -305,6 +306,14 @@ bool start(const Sn2Api* api) {
     const uintptr_t base = moduleBase();
     SN2MM_INFO("module base = %p", reinterpret_cast<void*>(base));
 
+    // Give every reader below a second opinion on its addresses. The loader
+    // owns the symbol table that its own hooks are installed from, so when it
+    // and our offsets.h disagree, ours is the copy that was built from a
+    // different game build. The summary line goes out after init so the counts
+    // cover everything this plugin resolves.
+    symbolsResetStats();
+    symbolsSetLoader(api->resolve_symbol);
+
     // Settings come up before the painter: the disc's size and opacity are read
     // from the file, and there is no reason to draw one frame with the defaults
     // and then jump. A failure here is not fatal - the built-in defaults are a
@@ -335,6 +344,12 @@ bool start(const Sn2Api* api) {
 
     if (!registerWorldTick(api)) {
         return false;
+    }
+
+    {
+        const SymbolStats stats = symbolsStats();
+        SN2MM_INFO("symbols: %d from loader, %d local-only, %d mismatched, %d unresolved",
+                   stats.fromLoader, stats.localOnly, stats.mismatched, stats.unresolved);
     }
 
     // Drawing last: once register_draw succeeds the loader may call back on the

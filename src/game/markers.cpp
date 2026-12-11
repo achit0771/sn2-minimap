@@ -5,6 +5,7 @@
 
 #include "offsets.h"
 #include "util/log.h"
+#include "util/symbols.h"
 
 namespace sn2mm {
 
@@ -268,8 +269,13 @@ struct Cluster {
 bool MarkerScanner::init(uintptr_t moduleBase) {
     base_ = moduleBase;
 
-    getEntry_ = reinterpret_cast<FnGetEntry>(moduleBase + rva::RVA_FName_GetEntry);
-    entryGetName_ = reinterpret_cast<FnEntryGetName>(moduleBase + rva::RVA_FNameEntry_GetName);
+    // Neither of these has a loader symbol: one walks UObject->FName, the other
+    // reads the FNameEntry's text, and both live in the engine's private
+    // string machinery rather than in anything the loader needs to hook.
+    getEntry_ = reinterpret_cast<FnGetEntry>(
+        symbolAddress(moduleBase, rva::RVA_FName_GetEntry, nullptr));
+    entryGetName_ = reinterpret_cast<FnEntryGetName>(
+        symbolAddress(moduleBase, rva::RVA_FNameEntry_GetName, nullptr));
 
     ready_ = getEntry_ != nullptr && entryGetName_ != nullptr;
     if (!ready_) {

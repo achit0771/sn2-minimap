@@ -64,7 +64,13 @@ private:
     void* world_ = nullptr;
     void* playerController_ = nullptr;
     void* pawn_ = nullptr;
-    uintptr_t base_ = 0;
+
+    // The three globals, resolved once at init. They are addresses of the
+    // *slots*, not of the objects: GEngine is a UEngine** and GWorld a
+    // UWorldProxy, both of which start null and are filled in later.
+    void* engineSlot_ = nullptr;
+    void* worldSlot_ = nullptr;
+    const bool* exitFlag_ = nullptr;
 
     PlayerState snapshot_;
 

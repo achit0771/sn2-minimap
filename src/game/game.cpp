@@ -4,6 +4,7 @@
 
 #include "offsets.h"
 #include "util/log.h"
+#include "util/symbols.h"
 
 namespace sn2mm {
 
@@ -17,36 +18,53 @@ constexpr std::ptrdiff_t kActorRootComponentOffset = 0x1c0;
 
 // UEngine is a UObject, so a global GEngine is a UEngine**. Dereferencing it
 // gives the live engine instance; it is null before the engine boots.
-void* readGlobalObject(uintptr_t base, uintptr_t rva) {
-    void** slot = reinterpret_cast<void**>(base + rva);
+void* readGlobalObject(const void* slot) {
     if (slot == nullptr) {
         return nullptr;
     }
-    return *slot;
+    return *reinterpret_cast<void* const*>(slot);
 }
 
 }  // namespace
 
 bool GameReader::init(uintptr_t moduleBase) {
-    base_ = moduleBase;
-    engine_ = readGlobalObject(moduleBase, rva::RVA_GEngine);
+
+    // The globals first: everything below is a function pointer, but these are
+    // data slots that live inside the image, so they are also the cheapest way
+    // to prove the module base is right before calling anything through it.
+    engineSlot_ = symbolAddress(moduleBase, rva::RVA_GEngine, "GEngine");
+    worldSlot_ = symbolAddress(moduleBase, rva::RVA_GWorld, "GWorld");
+    exitFlag_ = static_cast<const bool*>(
+        symbolAddress(moduleBase, rva::RVA_GIsRequestingExit, "GIsRequestingExit"));
+    engine_ = readGlobalObject(engineSlot_);
     SN2MM_INFO("GEngine at init = %p (expected null this early)", engine_);
 
     getFirstLocalPlayerController_ = reinterpret_cast<FnGetFirstLocalPlayerController>(
-        moduleBase + rva::RVA_Engine_GetFirstLocalPlayerController);
+        symbolAddress(moduleBase, rva::RVA_Engine_GetFirstLocalPlayerController,
+                      "GetFirstLocalPlayerController"));
     getPlayerPawn_ = reinterpret_cast<FnGetPlayerPawn>(
-        moduleBase + rva::RVA_GameplayStatics_GetPlayerPawn);
+        symbolAddress(moduleBase, rva::RVA_GameplayStatics_GetPlayerPawn,
+                      "UGameplayStatics::GetPlayerPawn"));
     getActorLocation_ = reinterpret_cast<FnGetActorLocation>(
-        moduleBase + rva::RVA_Actor_GetActorLocation);
+        symbolAddress(moduleBase, rva::RVA_Actor_GetActorLocation,
+                      "AActor::GetActorLocation"));
     getActorForwardVector_ = reinterpret_cast<FnGetActorForwardVector>(
-        moduleBase + rva::RVA_Actor_GetActorForwardVector);
-    getPawnViewLocation_ =
-        reinterpret_cast<FnGetPawnViewLocation>(moduleBase + rva::RVA_Pawn_GetPawnViewLocation);
-    getWorld_ = reinterpret_cast<FnGetWorld>(moduleBase + rva::RVA_UObject_GetWorld);
+        symbolAddress(moduleBase, rva::RVA_Actor_GetActorForwardVector,
+                      "AActor::GetActorForwardVector"));
+    getPawnViewLocation_ = reinterpret_cast<FnGetPawnViewLocation>(
+        symbolAddress(moduleBase, rva::RVA_Pawn_GetPawnViewLocation,
+                      "APawn::GetPawnViewLocation"));
+    // UObject::GetWorld has no loader symbol; it is only used as a fallback when
+    // the local controller has no pawn, so a stale RVA costs one log line.
+    getWorld_ = reinterpret_cast<FnGetWorld>(
+        symbolAddress(moduleBase, rva::RVA_UObject_GetWorld, nullptr));
+    // SetIgnoreLookInput likewise: it is a one-byte counter bump inside
+    // AController, not a symbol the loader needs for its own work.
     setIgnoreLookInput_ = reinterpret_cast<FnSetIgnoreLookInput>(
-        moduleBase + rva::RVA_Controller_SetIgnoreLookInput);
+        symbolAddress(moduleBase, rva::RVA_Controller_SetIgnoreLookInput, nullptr));
 
-    return getFirstLocalPlayerController_ != nullptr && getPlayerPawn_ != nullptr &&
+    return engineSlot_ != nullptr && worldSlot_ != nullptr && exitFlag_ != nullptr &&
+           getFirstLocalPlayerController_ != nullptr && getPlayerPawn_ != nullptr &&
            getActorLocation_ != nullptr && getActorForwardVector_ != nullptr;
 }
 
@@ -60,7 +78,7 @@ void GameReader::refresh() {
     // control, and GWorld keeps pointing at memory that is already gone. The
     // engine exposes its own "we are leaving" flag, so trust that instead of
     // trying to validate each pointer in turn.
-    const bool exiting = *reinterpret_cast<const bool*>(base_ + rva::RVA_GIsRequestingExit);
+    const bool exiting = exitFlag_ != nullptr && *exitFlag_;
     if (exiting) {
         snapshot_.valid = false;
         return;
@@ -70,7 +88,7 @@ void GameReader::refresh() {
     // DllMain, so re-read it until it appears. It is a stable global after
     // that, so the read is cheap and idempotent.
     if (engine_ == nullptr) {
-        engine_ = readGlobalObject(base_, rva::RVA_GEngine);
+        engine_ = readGlobalObject(engineSlot_);
         if (engine_ == nullptr) {
             snapshot_.valid = false;
             return;
@@ -86,7 +104,7 @@ void GameReader::refresh() {
     //   tbs.dll -> UGameplayStatics::GetPlayerPawn -> GetPlayerController
     //           -> UEngine::GetWorldFromContextObject -> access violation
     // The read is a single dereference, so there is no reason to cache it.
-    void* world = readGlobalObject(base_, rva::RVA_GWorld);
+    void* world = readGlobalObject(worldSlot_);
     if (world != world_) {
         if (world == nullptr) {
             SN2MM_INFO("GWorld went null (level transition)");
