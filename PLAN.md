@@ -453,7 +453,7 @@ detour 里），渲染线程只读已发布快照。实测 `worst slice 28857 us
 - [x] 地形高度图 + 深度色带（浅→深：青→蓝→黑）—— *在线采样 `GetHeightAtLocation`，见 §4.3*
 - [x] 圆盘交互：盘面点击换算世界坐标、盘内滚轮缩放、盘内按下拖动不再转视角
       —— *`ui/mousehook.cpp` 的 WH_MOUSE_LL 钩子在盘内吞掉按钮/滚轮/移动，
-      判定发生在事件当刻（绘图时才发现「指针已移开」是错的，见 NOTES 第 9 项）；
+      判定发生在事件当刻（绘图时才发现「指针已移开」是错的，见 NOTES《圆盘上的鼠标》）；
       视角用 `AController::SetIgnoreLookInput` 门控。`tools/test_map_click.py` 实机全绿*
 - 全屏大地图（`M`）：平移（拖拽）、缩放、玩家居中
 - 点击地图插标记 / 改名 / 换色 / 删除
@@ -636,11 +636,11 @@ void build_minimap(const Player& p, const MarkerList& ms, float zoom, DrawList& 
 GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、左上角圆盘绘制
 （底/环/网格/玩家箭头/指北 N/半径标注）、圆盘下方居中放大的三轴读数、切关卡不崩、
 标记层（信标/载具/基地，500ms 限频扫描 + 400m 剔除）、`M`/`N` 热键、
-`sn2minimap.json` 配置 + 热重载、**地形深度色带**（在线采样，见 §4.3）。
+`sn2minimap.json` 配置 + 热重载、**地形深度色带**（在线采样，见 §4.3）、
+**圆盘交互**（盘内点击/滚轮/拖动被钩子接管，含视角门控）。
 插件化：作为 SN2Loader 的 `mods/sn2-minimap` 运行，与 sn2-lan 共存。
 
 **明确没做的**（不是「待完善」，是「不存在」）：
-- 滚轮缩放 —— 改用 `N` 键在 4 档间循环；滚轮在 ImGui 里要先抢 IO，等大地图一起做
 - `opacity` 只作用于底盘，不影响边框/环/网格/图标
 - 迷雾、大地图、洞穴层 —— 一行都没有
 
