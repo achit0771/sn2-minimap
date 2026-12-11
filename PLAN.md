@@ -710,6 +710,27 @@ GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、左�
 
 ---
 
+## 附：下次开工从哪接
+
+2026-12-11 收尾时的状态：`ctest` 7/7 绿，工作区干净，**两个本地提交没有推**
+（`a99c670` 烤图管线、`06694ed` 大地图）。其余两仓（`_sn2loader`、`_sn2kubejs`）干净。
+
+按顺序是三件事，前两件都属于 v0.2 剩下的那一半：
+
+1. **大地图上的点击插标记**（`M` 打开后点一下就落一个自己的点）。
+   现在 `bigMapShowPoints` 只画 wiki 的 456 个点，**玩家自己的点没有任何存储**；
+   要先定落盘格式（`markers_<saveid>.json`？）再谈改名/换色/删除。
+   命中测试是现成的：`worldToScreenImpl()` 的反函数已经在点击换地图坐标里用了。
+2. **迷雾**（§4.4）。32×32 格、`fog_<saveid>.dat` 是计划里的，但**一格 32 m 在
+   400 m 档上只有 12 px，可能太粗**（PLAN §9 悬着的问题之一），动工前先量一下。
+3. 然后才是 v0.3 的洞穴层 Z 切片。
+
+**别忘的两条环境事实**：`python` 不在 PATH，要用
+`C:/Users/HP/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe`；
+实机验证必须先确认游戏在前台，否则镜头转不动的读数是 0.00，看起来像 PASS。
+
+---
+
 ## 附：实测数据
 
 | 项 | 值 |
