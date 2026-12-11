@@ -454,7 +454,9 @@ detour 里），渲染线程只读已发布快照。实测 `worst slice 28857 us
 - [x] 圆盘交互：盘面点击换算世界坐标、盘内滚轮缩放、盘内按下拖动不再转视角
       —— *`ui/mousehook.cpp` 的 WH_MOUSE_LL 钩子在盘内吞掉按钮/滚轮/移动，
       判定发生在事件当刻（绘图时才发现「指针已移开」是错的，见 NOTES《圆盘上的鼠标》）；
-      视角用 `AController::SetIgnoreLookInput` 门控。`tools/test_map_click.py` 实机全绿*
+      视角用 `AController::SetIgnoreLookInput` 门控。`tools/test_looklock.py` 实机：
+      盘内拖动 `0.00°`（`+0x37a` 计数器 = 1）、盘外对照 `+15.70°`（= 0）；
+      `tools/test_map_click.py` 点击/缩放全绿*
 - 全屏大地图（`M`）：平移（拖拽）、缩放、玩家居中
 - 点击地图插标记 / 改名 / 换色 / 删除
 - 迷雾（§4.4）
