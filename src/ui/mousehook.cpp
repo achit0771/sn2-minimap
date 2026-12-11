@@ -47,6 +47,12 @@ std::atomic<float> g_consumeR2{0.0f};
 // until they come up, so a drag that starts on the map does not turn into a
 // camera turn the moment the cursor leaves the circle.
 std::atomic<uint32_t> g_swallowDown{0};
+// How many presses were actually swallowed, ever. Diagnostic only: the count is
+// what tells "the hook never saw the press" apart from "the press was seen but
+// the gate was not applied", which look identical from the camera's behaviour.
+std::atomic<uint32_t> g_swallowPresses{0};
+// GetTickCount64 when the current swallow began, 0 when none is active.
+std::atomic<ULONGLONG> g_swallowSinceMs{0};
 
 bool insideConsumeDisc(const POINT& p) {
     if (!g_consumeOn.load(std::memory_order_relaxed)) {
@@ -92,11 +98,14 @@ LRESULT CALLBACK lowLevelMouse(int code, WPARAM wparam, LPARAM lparam) {
         case WM_LBUTTONDOWN:
             if (insideConsumeDisc(where)) {
                 g_swallowDown.fetch_or(1u << 0, std::memory_order_relaxed);
+                g_swallowSinceMs.store(GetTickCount64(), std::memory_order_relaxed);
+                g_swallowPresses.fetch_add(1, std::memory_order_relaxed);
                 swallow = true;
             }
             break;
         case WM_LBUTTONUP:
             if ((g_swallowDown.fetch_and(~(1u << 0), std::memory_order_relaxed) & (1u << 0)) != 0) {
+                g_swallowSinceMs.store(0, std::memory_order_relaxed);
                 swallow = true;
             }
             break;
@@ -273,10 +282,30 @@ void mouseHookPoll(MouseSample* out) {
     // elevated window taking focus, the hook thread being unresponsive. Since the
     // gate disables the camera while it is set, a stuck bit would leave the
     // player unable to look around, which is far worse than a camera that turns
-    // during one drag. So trust the physical key state over the message stream.
-    if (g_swallowDown.load(std::memory_order_relaxed) != 0 &&
-        (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
-        g_swallowDown.store(0, std::memory_order_relaxed);
+    // during one drag.
+    //
+    // The obvious net - "drop the swallow when GetAsyncKeyState says the button
+    // is up" - does not work, and this is measured, not assumed: a press
+    // swallowed by a WH_MOUSE_LL hook never reaches the system's input state, so
+    // the state reads "up" for the very press we just swallowed. The net then
+    // cancels the gate one frame after it engages. (probe_swallow_key_state.exe
+    // reproduces it: async 0x0000 during a press the hook counted as swallowed.)
+    // In the game that looked like the gate lasting 30 ms while the camera turned
+    // 15.8 degrees.
+    //
+    // So the net is a bound on how long a press may stay swallowed, not a query
+    // about the button. A map drag that is still held after this long is not a
+    // drag any more; dropping the swallow costs one camera turn, never a dead
+    // camera.
+    constexpr ULONGLONG kMaxSwallowMs = 15000;
+    if (g_swallowDown.load(std::memory_order_relaxed) != 0) {
+        const ULONGLONG since = g_swallowSinceMs.load(std::memory_order_relaxed);
+        if (since != 0 && GetTickCount64() - since > kMaxSwallowMs) {
+            g_swallowDown.store(0, std::memory_order_relaxed);
+            g_swallowSinceMs.store(0, std::memory_order_relaxed);
+            SN2MM_INFO("gate: swallow timed out after %.1f s, dropping it",
+                       static_cast<double>(kMaxSwallowMs) / 1000.0);
+        }
     }
 }
 
@@ -291,6 +320,7 @@ void mouseHookSetConsumeDisc(bool active, float cx, float cy, float radius) {
         g_consumeOn.store(true, std::memory_order_relaxed);
     } else {
         g_swallowDown.store(0, std::memory_order_relaxed);
+        g_swallowSinceMs.store(0, std::memory_order_relaxed);
     }
 }
 
@@ -299,6 +329,14 @@ bool mouseHookDiscDragActive() {
     // would otherwise leave the camera disabled with no button left to release.
     return g_consumeOn.load(std::memory_order_relaxed) &&
            g_swallowDown.load(std::memory_order_relaxed) != 0;
+}
+
+uint32_t mouseHookSwallowedPresses() {
+    return g_swallowPresses.load(std::memory_order_relaxed);
+}
+
+bool mouseHookConsumeDiscPublished() {
+    return g_consumeOn.load(std::memory_order_relaxed);
 }
 
 void mouseHookDetach() {

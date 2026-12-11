@@ -124,7 +124,33 @@ void detourTick(void* self, float deltaSeconds) {
     // applied *before* refresh() so the engine sees it on the same frame the
     // drag starts. mouseHookDiscDragActive() only reads atomics published by
     // the hook thread, so calling it here is free.
-    g_reader.setLookLocked(mouseHookDiscDragActive());
+    const bool dragActive = mouseHookDiscDragActive();
+    g_reader.setLookLocked(dragActive);
+
+    // Trace the gate's inputs on every edge, not every tick. A silent gate and a
+    // working gate both end in "the camera did not turn", so the next run needs
+    // to distinguish them from the log alone: `press` proves the hook swallowed
+    // a press inside the disc, `drag` proves the gate was asked to engage.
+    {
+        static bool lastDrag = false;
+        static uint32_t lastPresses = 0;
+        static bool lastPublished = false;
+        const uint32_t presses = mouseHookSwallowedPresses();
+        const bool published = mouseHookConsumeDiscPublished();
+        if (presses != lastPresses) {
+            SN2MM_INFO("gate: hook swallowed press #%u (disc %s, drag %s)", presses,
+                       published ? "published" : "not published", dragActive ? "on" : "off");
+            lastPresses = presses;
+        }
+        if (dragActive != lastDrag) {
+            SN2MM_INFO("gate: drag %s", dragActive ? "began" : "ended");
+            lastDrag = dragActive;
+        }
+        if (published != lastPublished) {
+            SN2MM_INFO("gate: disc %s", published ? "published" : "retracted");
+            lastPublished = published;
+        }
+    }
 
     g_reader.refresh();
     const uint64_t n = g_tickCount.fetch_add(1, std::memory_order_relaxed) + 1;

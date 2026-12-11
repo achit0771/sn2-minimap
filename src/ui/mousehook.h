@@ -85,5 +85,12 @@ void mouseHookSetConsumeDisc(bool active, float cx, float cy, float radius);
 // disc is unpublished, so a stuck value cannot leave the camera dead.
 bool mouseHookDiscDragActive();
 
+// Diagnostics for the gate's own inputs, because the three ways it can fail
+// look identical from outside: the disc was never published, the press was never
+// swallowed, or the swallow happened and the engine ignored the gate anyway.
+// Read from the game thread each tick and logged on change.
+uint32_t mouseHookSwallowedPresses();
+bool mouseHookConsumeDiscPublished();
+
 
 }  // namespace sn2mm
