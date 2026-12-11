@@ -69,3 +69,7 @@ tools/small.png
 tools/c_*.png
 tools/look_half.png
 tools/enter_world.out
+
+# Temp screenshots written by ad-hoc probes (underscore prefix = scratch).
+# .gitignore above covers _*.txt/_*.json/_*.py; PNGs need their own rule.
+tools/_*.png
