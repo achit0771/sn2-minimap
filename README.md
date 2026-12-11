@@ -52,10 +52,11 @@ Subnautica 2 的小地图模组：屏幕左上角一个圆盘，画出海底深�
 
 1. **加载器负责进进程**。它占 `dwmapi.dll` 的槽位，自己做完注入。本模组不再自带
    代理 DLL，也不再和别的模组抢 DLL 名。
-2. **钩子走加载器的钩子管理器**。`api->hook_install("UGameViewportClient::Tick", ...)`
-   挂游戏线程读玩家状态。**MinHook 已经不在本仓库里** —— 一个进程只该有一个
-   MinHook 客户端，而加载器就是那一个。两个客户端对同一目标挂钩不会链式叠加，
-   后装的只会把先装的 detour 变成孤儿，静默失效。
+2. **游戏线程取数走加载器的 world tick 分发**。`api->register_world_tick(&cb)` 注册回调，
+   加载器持有 `UWorld::Tick` 的唯一 detour 并把它分发给所有插件（联机插件也用这个入口）。
+   本模组自己**不装任何钩子** —— MinHook 也不在仓库里：一个进程只该有一个 MinHook
+   客户端，而加载器就是那一个；两个客户端对同一目标挂钩不会链式叠加，后装的只会把
+   先装的 detour 变成孤儿。
 3. **绘制走 `api->register_draw()`**，仍然用游戏自己的 ImGui 画：
    `GetForegroundDrawList()` 直接给我们一块画布。加载器负责 `ImGui::Render` 那个
    detour，我们只被回调。
@@ -181,23 +182,31 @@ python tools/gen_offsets.py
 
 然后重新编译、重新部署。
 
-运行时还有一道防线：装钩子前先 `prologueMatches()` 比对 `UGameViewportClient::Tick`
-入口的**操作码前缀**，再 `alreadyHooked()` 检查首字节是不是 `E9`。任一不过就拒绝
-挂钩、写日志、保持静止 —— 因为挂错地址不会报错，只会把引擎冻住;而 `E9` 意味着别的
-模组（或旧版残留）已经占了这个点，再装只会让它的 detour 变孤儿。
+运行时还有一道防线，但**位置变了**。本模组不再装任何钩子，所以早期那套
+`prologueMatches()` + `alreadyHooked()` 也一并删掉了 —— 它们防的是「把 detour 装到
+错误的入口」，而现在没有 detour 可装。取而代之的是三层：
+
+1. `SN2_ABI_VERSION` 与函数表尺寸不符 → 入口返回 1，加载器直接判为拒载；
+2. 函数表里缺 `register_world_tick` → 返回 2，**不会**带着一个不工作的读状态入口启动；
+3. 加载器自己的 `hook_manager` 拒绝同一地址装两次，`ImGui::Render` 的 13 字节前缀由它校验。
+
+`Tick` 那两条 prologue 常量（`UGameViewportClient::Tick` / `UWorld::Tick`）在加载器里
+已经有定义但没有任何引用 —— 也就是说挂错地址时**不会**有人替我们拦下来。护栏因此
+落在数据侧：不缓存任何引擎对象指针，每帧从 `GWorld` 重新解析
+`PlayerController → Pawn`，地形每帧从关卡 actor 数组重建 proxy 列表（`terrain.cpp`
+的 `discoverLandscapes(world, ..., false)`），指针不成立就当「本帧没有数据」，宁可空白
+也不解引用。这一条是被真实崩溃换来的，见 NOTES.md。
 
 只比操作码，不比紧随其后的常量。这曾经是个坑：`ImGui::Render`（`lea r13,[rip+disp32]`
 那条）原先比 13 字节，末尾 4 字节是位移；142521 只重排了镜像布局，位移从 `0x07BF0D83`
-变成 `0x07BF4D43`，指令一条没变，却被判成「不支持的构建」。插件版不再挂
-`ImGui::Render`（改由加载器负责），`Tick` 的 13 字节本来就不含位移，规则保持原样。
-
-拒绝时日志写的是 `offsets.h is stale - re-run tools/gen_offsets.py`，直接指向该做的动作。
+变成 `0x07BF4D43`，指令一条没变，却被判成「不支持的构建」。加载器至今仍按这条规则
+校验 `ImGui::Render`，所以这个坑对上游仍然成立 — 只是不再由本仓库维护。
 
 ## 代码结构
 
 ```
 src/
-  plugin.cpp         SN2_PluginEntry：启动序列、宿主校验、装钩子、注册绘制
+  plugin.cpp         SN2_PluginEntry：启动序列、宿主校验、注册 world tick 与绘制
   offsets.h          自动生成，别手改
   game/
     types.h          FVector / 数学 / 坐标换算
@@ -232,7 +241,7 @@ tools/
   crosscheck_rvas.py / verify_rva.py  复核 offsets.h 的地址与函数签名
   watch_process.py   盯进程与日志，崩溃时定位到最后一行
   push_via_api.py    走 GitHub API 推提交（github.com:443 连不上时的替代）
-  dump_prologue.py   导出 hook 点前导码
+  dump_prologue.py   导出任意 RVA 的前导码（核对地址用；运行时校验已移交加载器）
   measure_north.py   量截图里的圆盘圆心与 N 标记方位（精确配色 + 连通域 + 圆拟合）
   calibrate_north_auto.py  从日志里截取一段直线行走，复核北向 = -Y
   table_error.py     各罗盘朝向下 N 应有的读数（旧变换 vs 新变换）

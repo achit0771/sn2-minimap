@@ -10,9 +10,13 @@ Landmarks come from the log, not the screen:
   * "world changed" only fires when the height cache discards itself on a world
     change, so the menu's own backdrop world (which also reports terrain groups)
     cannot be mistaken for the save.
-  * "fill stopped" fires once when the terrain grid finishes a pass.
+  * "terrain grid #" lines are only produced once a grid exists, and the ring
+    count climbs as the disc fills, so a rising count proves the fill is
+    running. ("fill stopped" fires at most once per process, at ring 33 - too
+    weak to gate on when the game may already have filled once.)
 """
 import ctypes
+import re
 import subprocess
 import sys
 import time
@@ -34,9 +38,9 @@ LOG = WORKDIR + r"\logs\loader.log"
 
 # Measured on a 2560x1600 capture of the game window, scaled to whatever the
 # window actually is.
-CONTINUE_REL = (0.501, 0.744)   # "继续" under the logo
-SINGLE_REL = (0.390, 0.431)     # "单人" on the title screen
-SAVECARD_REL = (0.816, 0.412)   # the save card in the list
+CONTINUE_REL = (0.815, 0.409)   # "继续" in the right-hand sidebar
+SINGLE_REL = (0.117, 0.519)     # "进行单人游戏" on the left
+SAVECARD_REL = (0.621, 0.500)   # the save card in the middle list
 ERROR_OK_REL = (0.600, 0.556)   # "确定" on the unclean-exit dialog
 
 
@@ -112,13 +116,17 @@ def is_continue_screen(img):
     return (band.min(axis=2) > 90).mean() > 0.15
 
 
-def in_world(img):
-    """In world the frame is dark blue everywhere except the minimap corner."""
-    if img is None:
-        return False
-    h, w = img.shape[:2]
-    mid = img[int(0.45 * h):int(0.55 * h), int(0.10 * w):int(0.30 * w)]
-    return mid.mean() < 90
+def in_world():
+    """In the saved world, judged from the log only.
+
+    The menu's backdrop is a world of its own: it renders terrain, and it is
+    dark, so no pixel test separates it from the save. What does separate them
+    is actor count - the backdrop reports actors=517 classes=62, the save
+    reports 18900+ actors and 340+ classes. (The old pixel test here answered
+    "already in world" eight times while sitting on the title screen.)
+    """
+    actors = [int(m) for m in re.findall(r"marker scan #\d+: .*?actors=(\d+)", logtail())]
+    return bool(actors) and actors[-1] >= 5000
 
 
 def logtail():
@@ -147,20 +155,20 @@ def wait_for(pred, timeout, what):
 
 
 def main():
-    before_change, before_fill = count("world changed"), count("fill stopped")
+    before_change, before_fill = count("world changed"), count("terrain grid #")
     if window_rect() is None or count("player raw:") < 3:
         print("launching")
         subprocess.Popen([GAME], cwd=WORKDIR)
         time.sleep(25)
 
     for attempt in range(8):
-        if count("world changed") > before_change:
+        if count("world changed") > before_change or in_world():
             break
         img, origin = shot()
         if img is None:
             time.sleep(5)
             continue
-        if in_world(img):
+        if in_world():
             print(f"  [{attempt}] already in world", flush=True)
         elif is_error_dialog(img):
             click_rel(ERROR_OK_REL, origin, img)
@@ -173,10 +181,11 @@ def main():
             print(f"  [{attempt}] clicked single player", flush=True)
         time.sleep(5)
 
-    if not wait_for(lambda: count("world changed") > before_change, 480, "save world loaded"):
+    if not wait_for(lambda: count("world changed") > before_change or in_world(),
+                    480, "save world loaded"):
         print(logtail()[-1500:])
         return 1
-    wait_for(lambda: count("fill stopped") > before_fill, 300, "terrain grid filled")
+    wait_for(lambda: count("terrain grid #") > before_fill, 300, "terrain grid filling")
     print(logtail()[-1500:])
     return 0
 

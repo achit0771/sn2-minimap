@@ -14,8 +14,9 @@
 
 ## 本轮已确认
 
-**渲染链路通了。** 钩子挂在 `UGameViewportClient::Tick`（读状态）与 `ImGui::Render`（绘制）上，
-两者都是 SN2LAN 不碰的点，不再互相覆盖。3 分钟实测无崩溃，坐标每 2 秒刷新一次。
+**渲染链路通了。** 读状态的入口是加载器的 world tick 分发（`api->register_world_tick`），
+绘制挂在 `ImGui::Render` 上，两者都不再和联机插件抢同一个 detour。3 分钟实测无崩溃，
+坐标每 2 秒刷新一次。
 
 **绘制是 1:1 客户端像素。** 截图实测圆盘直径 219 px、圆心 (126.5, 126.5)，
 与 `config.h` 的 `size = 220`、`margin = 16`、`r = 110` 完全吻合，客户端区是 1706x1066。
@@ -455,7 +456,7 @@ markers published: 56 / 96
      ```
      [loader] plugin scan complete: 2 loaded, 0 failed, 0 rejected
      [loader] loader ready: 2 plugin(s), 17 command(s)
-     [sn2-minimap] hooked UGameViewportClient::Tick at 00007ff66e667a50
+     [sn2-minimap] registered world tick callback
      [sn2-minimap] plugin ready: disc + markers + readout active
      [loader] marker scan #480: 59 shown, 59 in range within 400 m
               (actors=19820 rawBeacons=99 basePieces=459 bases=8 rawVehicles=7 vehicles=1 classes=358)

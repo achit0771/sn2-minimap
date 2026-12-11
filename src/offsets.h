@@ -46,10 +46,8 @@ constexpr uintptr_t RVA_GWorld = 0x0DC51A08;
 constexpr uintptr_t RVA_GIsRequestingExit = 0x0D9955A4;
 // all live UObjects
 constexpr uintptr_t RVA_GUObjectArray = 0x0DA89670;
-// SN2LAN hooks this - do not use
+// the loader hooks this; plugin callbacks come via register_world_tick
 constexpr uintptr_t RVA_World_Tick = 0x0487FC80;
-// game-thread hook point for sampling player state
-constexpr uintptr_t RVA_GameViewportClient_Tick = 0x046F7A50;
 constexpr uintptr_t RVA_Engine_GetFirstLocalPlayerController = 0x04FC6970;
 constexpr uintptr_t RVA_PlayerController_GetLocalPlayer = 0x04B52890;
 constexpr uintptr_t RVA_GameplayStatics_GetPlayerPawn = 0x046D7DB0;

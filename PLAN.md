@@ -194,8 +194,8 @@ Subnautica2/Binaries/Win64/
 
 - 导出一个 `SN2_PLUGIN_ENTRY`；`SN2_ABI_VERSION` 必须对上加载器
 - `mod.json` 声明 `compiler: mingw-w64`、`crt: ucrt`、`arch: x64` —— 不一致加载器会拒载
-- hook 用 `api->hook_install("UGameViewportClient::Tick", &detour)`，**按符号名**，
-  加载器自己查 RVA；绘制用 `api->register_draw()`
+- 游戏线程回调用 `api->register_world_tick(&callback)`（加载器持有 `UWorld::Tick` 的唯一
+  detour 并分发给所有插件），绘制用 `api->register_draw()`；插件自己不再装任何钩子
 - 日志统一进 `logs/loader.log`，不再自己开文件
 
 **代价与收益**：代价是依赖上游加载器（已升级到 `60ad3d0e` 并实机验证两插件共存）；
@@ -217,7 +217,7 @@ Subnautica2/Binaries/Win64/
 
 | 符号 | RVA | 用途 |
 |---|---|---|
-| `?GameViewportClient::Tick` | `0x046F7A50` | **主 hook**：游戏线程每帧取数、采样地形 |
+| `?Tick@UWorld` | `0x0487FC80` | 游戏线程入口（**由加载器装钩并分发**，插件只注册回调） |
 | `?ImGui::Render` | `0x06096D70` | 绘制 hook（由加载器装） |
 | `?GetForegroundDrawList@ImGui` | `0x0606E0A0` | 拿前景画布 |
 | `?GetIO@ImGui` | `0x0606E330` | 显示尺寸 / DPI |
@@ -325,7 +325,7 @@ ImGui::NewFrame observed (#1..#3) (hooks.cpp:541)
 - **一个绘制入口**：加载器在 `ImGui::Render` 前调用 `register_draw` 回调 →
   取 `GetForegroundDrawList()` → 画。
 - **一个数据入口**：`GEngine → GetFirstLocalPlayerController → GetPlayerPawn → GetActorLocation`，
-  挂在 `UGameViewportClient::Tick` 上。
+  由加载器的 world tick 分发每帧调用（`api->register_world_tick`）。
 - **一张地址表**：所有 RVA 集中在 `offsets.h`，更新时用脚本重新生成。
 
 > 相比原「A → B 两段式」：省掉了「先做 Lua 版再推翻重写」的一整轮，
@@ -421,8 +421,8 @@ terrain group 1: 13 proxies, comps=1, -16.2 m at the player
 连续、无裂缝，外圈（>400 m，只在 250/400 m 档的极边缘可见）保持空白是**正确行为，不是 bug**。
 
 **采样与缓存**：8 m 网格、128×128（覆盖 1 km），每 tick 只花一个有界时间片，从上次的位置
-接着采；缓存按世界格 key，走动只补新格。全部在游戏线程（`UGameViewportClient::Tick` 的
-detour 里），渲染线程只读已发布快照。实测 `worst slice 28857 us of 8 calls`（首轮），
+接着采；缓存按世界格 key，走动只补新格。全部在游戏线程（world tick 回调里），
+渲染线程只读已发布快照。实测 `worst slice 28857 us of 8 calls`（首轮），
 稳态 `0 us`。
 
 洞穴层 Z 切片仍未做（`PLAN.md` §5 v0.3）。
@@ -494,7 +494,7 @@ sn2-minimap/
 │   ├── test_palette.cpp 等       # 四个单测的源码
 │   └── scratch/                  # 已退役的一次性探针（git 忽略）
 ├── src/
-│   ├── plugin.cpp                # SN2_PLUGIN_ENTRY：装 hook、注册绘制、读配置
+│   ├── plugin.cpp                # SN2_PLUGIN_ENTRY：注册 world tick、注册绘制、读配置
 │   ├── offsets.h                 # ★ 唯一地址表（脚本生成，勿手改）
 │   ├── game/
 │   │   ├── types.h               # FVector / 坐标换算等基础类型
@@ -618,7 +618,7 @@ void build_minimap(const Player& p, const MarkerList& ms, float zoom, DrawList& 
 | 阶段 | 内容 | 产出 | 工期 | 状态 |
 |---|---|---|---|---|
 | **S0 环境** | 工具链 + 能被游戏加载的 DLL | 证明注入可行 | 0.5 天 | ✅ 完成（现已改为 SN2Loader 插件，不再自带代理） |
-| **S1 取数** | hook `UGameViewportClient::Tick`；`GetFirstLocalPlayerController → GetPlayerPawn → GetActorLocation`；坐标轴标定 | 日志里打出玩家坐标 + 深度，与游戏 HUD 对得上 | 1 天 | ✅ 完成（`X -3370 Y 4339 Z -8` 与 HUD 逐位一致） |
+| **S1 取数** | 游戏线程回调取数；`GetFirstLocalPlayerController → GetPlayerPawn → GetActorLocation`；坐标轴标定 | 日志里打出玩家坐标 + 深度，与游戏 HUD 对得上 | 1 天 | ✅ 完成（`X -3370 Y 4339 Z -8` 与 HUD 逐位一致） |
 | **S2 绘制** | 取游戏的 ImGui 前景 DrawList 画一个圆 | 屏幕上出现一个圈 | 0.5 天 | ✅ 完成 |
 | **S3 雷达 MVP** | 圆盘 + 玩家箭头 + 指北 + 坐标深度文字 | 可玩的小地图 | 2 天 | ✅ 完成（含 `M`/`N`、读数字号与居中、JSON 配置热重载） |
 | **S4 标记层** | 信标 / 基地 / 载具扫描、距离剔除、图层开关 | 雷达完整 | 2 天 | ✅ 完成并实机验证（`59 shown, 59 in range`） |
@@ -634,7 +634,7 @@ void build_minimap(const Player& p, const MarkerList& ms, float zoom, DrawList& 
 
 代码量：`src/` 5,308 行（27 个文件），`tools/` 61 个 .py（另有 4 个 .cpp 测试）。已解析 RVA 38 个。
 
-**能工作的**：DLL 注入、两个 hook（`UGameViewportClient::Tick` 读状态 / `ImGui::Render` 绘制）、
+**能工作的**：DLL 注入、两个入口（加载器 world tick 分发读状态 / `ImGui::Render` 绘制）、
 GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、左上角圆盘绘制
 （底/环/网格/玩家箭头/指北 N/半径标注）、圆盘下方居中放大的三轴读数、切关卡不崩、
 标记层（信标/载具/基地，500ms 限频扫描 + 400m 剔除）、`M`/`N` 热键、

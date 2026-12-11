@@ -64,3 +64,8 @@ tools/_*.py
 # them by name, but they must not look like live tooling. Scratch by definition:
 # each was written against one running process and is not worth re-running.
 tools/scratch/
+tools/capture_full.png
+tools/small.png
+tools/c_*.png
+tools/look_half.png
+tools/enter_world.out

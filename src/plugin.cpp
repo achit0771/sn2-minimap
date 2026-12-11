@@ -9,7 +9,7 @@
 //
 // So the split is:
 //
-//   hooking      -> api->hook_install("UGameViewportClient::Tick", ...)
+//   ticking      -> api->register_world_tick(callback)
 //   drawing      -> api->register_draw(callback)
 //   logging      -> api->log, mirrored into our own file
 //   everything else (ImGui draw-list calls, the object graph) -> ours, because
@@ -59,11 +59,6 @@ std::atomic<bool> g_active{false};
 std::atomic<uint64_t> g_tickCount{0};
 std::atomic<uint64_t> g_frameCount{0};
 
-using TickFn = void (*)(void* self, float deltaSeconds);
-
-TickFn g_originalTick = nullptr;
-void* g_tickTarget = nullptr;
-
 uintptr_t moduleBase() {
     // The executable, not our DLL: every RVA in offsets.h is relative to it.
     return reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -89,33 +84,32 @@ bool hostIsGame() {
     return _wcsicmp(name, L"Subnautica2-Win64-Test.exe") == 0;
 }
 
-bool prologueMatches(uintptr_t base, uintptr_t rva, const unsigned char* expected, size_t len) {
-    const auto* actual = reinterpret_cast<const unsigned char*>(base + rva);
-    return std::memcmp(actual, expected, len) == 0;
-}
-
-// Someone else's hook is already sitting on this entry point. The loader would
-// pass the call to MinHook, which patches over whatever is there and orphans
-// the earlier detour. Detect it and report instead.
-bool alreadyHooked(uintptr_t base, uintptr_t rva) {
-    const auto* p = reinterpret_cast<const unsigned char*>(base + rva);
-    return p[0] == 0xE9 || p[0] == 0xEB;
-}
-
 // The game thread.
 //
-// UGameViewportClient::Tick is the one callback where every engine accessor we
-// call is legal: GetAllActorsOfClass and the UClass getters assert on the game
-// thread. It is also the reason this mod needs a hook at all - the draw
-// callback runs on the render thread, where none of that is allowed.
+// The loader owns the UWorld::Tick detour and fans it out to every registered
+// plugin, so this is the only game-thread callback the mod needs - and the only
+// one it may ask for. Every engine accessor called below (GetAllActorsOfClass,
+// the landscape heightfield, the controller's look gate) asserts on the game
+// thread; the draw callback runs on the render thread, where none of it is
+// allowed.
 //
-// ImGui::NewFrame and UWorld::Tick are deliberately not used: the loader's own
-// overlay already hooks ImGui::Render, and SN2LAN hooks the other two, so Tick
-// is the collision-free anchor this plugin can still claim.
-void detourTick(void* self, float deltaSeconds) {
-    if (g_originalTick != nullptr) {
-        g_originalTick(self, deltaSeconds);
-    }
+// This used to be our own hook on UGameViewportClient::Tick. Moving to the
+// loader's dispatcher removed the prologue check, the "already hooked" check
+// and the trampoline call: the loader validates the build once for everyone,
+// refuses a second hook on the same target, and calls the original before any
+// plugin callback.
+//
+// `world` is the live UWorld the loader now hands us. It is deliberately *not*
+// written into the reader: GameReader::refresh() detects a world change by
+// comparing GWorld against the pointer it cached, and clearing the cached
+// controller/pawn/look-lock on a change is what keeps a level transition from
+// dereferencing freed objects. Pre-seeding that cache with the hinted world
+// would make the change invisible and leave the stale pointers in place. So the
+// hint is only compared, below, after refresh() has done its own bookkeeping.
+void worldTickCallback(void* world, int tickType, float deltaSeconds, void* user) {
+    (void)tickType;
+    (void)deltaSeconds;
+    (void)user;
     if (!g_active.load(std::memory_order_relaxed)) {
         return;
     }
@@ -155,7 +149,24 @@ void detourTick(void* self, float deltaSeconds) {
     g_reader.refresh();
     const uint64_t n = g_tickCount.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n == 1) {
-        SN2MM_INFO("game thread hook is live");
+        SN2MM_INFO("world tick callback is live");
+    }
+
+    // The hint and the readers' own reading of GWorld should agree. They can
+    // differ for one tick around a transition (the dispatcher captured the
+    // world at the top of UWorld::Tick, GWorld may not have been updated yet),
+    // so this is logged as an edge, not treated as an error.
+    {
+        static void* lastHint = nullptr;
+        static void* lastMismatch = nullptr;
+        if (world != lastHint) {
+            SN2MM_INFO("world tick hint %p (reader has %p)", world, g_reader.world());
+            lastHint = world;
+        }
+        if (world != g_reader.world() && g_reader.world() != lastMismatch) {
+            lastMismatch = g_reader.world();
+            SN2MM_WARN("world tick hint %p disagrees with GWorld %p", world, g_reader.world());
+        }
     }
 
     // The marker scan shares this callback because it reads the live object
@@ -258,56 +269,27 @@ void drawCallback(void* drawList, void* io, void* user) {
     }
 }
 
-bool installTickHook(uintptr_t base, const Sn2Api* api) {
-    // Every RVA came from one specific executable. Hooking a different build
-    // does not fail loudly in MinHook - the addresses are still mapped - it
-    // freezes the engine instead. So check the prologue first.
-    //
-    // Only the opcode prefix is compared, never the bytes that encode an
-    // address: kPrologue used to be 13 bytes and the last four were the
-    // displacement of a `lea`, a value that moves whenever the linker lays the
-    // image out slightly differently. Build 142521 shifted it while the
-    // instructions themselves did not change at all.
-    static constexpr unsigned char kTickPrologue[13] = {
-        0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74};
-
-    if (!prologueMatches(base, rva::RVA_GameViewportClient_Tick, kTickPrologue,
-                         sizeof(kTickPrologue))) {
-        SN2MM_ERROR("unsupported game build (UGameViewportClient::Tick prologue mismatch); "
-                    "offsets.h is stale - re-run tools/gen_offsets.py - mod stays idle");
+// No prologue check and no "already hooked" check here any more. Both existed
+// because this plugin used to detour the function itself, and both were only
+// ever as good as the RVA table: hooking a different build does not fail
+// loudly, it freezes the engine. The loader now owns that single detour, so it
+// validates the build once (its own engine_offsets.h carries the prologue) and
+// its hook manager refuses a second hook on the same target. What is left for
+// us is one registration call.
+bool registerWorldTick(const Sn2Api* api) {
+    if (api->register_world_tick == nullptr) {
+        SN2MM_ERROR("loader has no register_world_tick; mod stays idle");
         return false;
     }
-    if (alreadyHooked(base, rva::RVA_GameViewportClient_Tick)) {
-        SN2MM_ERROR("UGameViewportClient::Tick is already patched by another mod; refusing to "
-                    "orphan its detour - mod stays idle");
-        return false;
-    }
-
-    g_tickTarget = reinterpret_cast<void*>(base + rva::RVA_GameViewportClient_Tick);
-
-    void* original = nullptr;
-    // The loader's hook manager rejects targets outside the game image, refuses
-    // to install twice at one address, and keeps the hook owned by this plugin
-    // so it is torn down with us. That is exactly what we need and the reason
-    // this file no longer links MinHook.
-    const int result = api->hook_install("UGameViewportClient::Tick", g_tickTarget,
-                                        reinterpret_cast<void*>(&detourTick), &original);
+    const int result = api->register_world_tick(&worldTickCallback, nullptr);
     if (result != 0) {
-        SN2MM_ERROR("hook_install(UGameViewportClient::Tick) failed (code %d)", result);
-        g_tickTarget = nullptr;
+        SN2MM_ERROR("register_world_tick failed (code %d); mod stays idle", result);
         return false;
     }
-    g_originalTick = reinterpret_cast<TickFn>(original);
-
-    // Confirm the patch actually landed rather than being swallowed by a later
-    // MinHook client.
-    const auto* bytes = reinterpret_cast<const unsigned char*>(g_tickTarget);
-    if (bytes[0] != 0xE9) {
-        SN2MM_ERROR("hook enabled but the entry point is not patched (0x%02X)", bytes[0]);
-        return false;
-    }
-    SN2MM_INFO("hooked UGameViewportClient::Tick at %p (trampoline %p)", g_tickTarget,
-               reinterpret_cast<void*>(g_originalTick));
+    // The loader logs "registered world tick callback" itself, once per plugin,
+    // so this line says something the loader's does not: that the callback we
+    // handed over is this mod's own function.
+    SN2MM_INFO("world tick wired to the loader dispatcher (%p)", reinterpret_cast<void*>(&worldTickCallback));
     return true;
 }
 
@@ -351,7 +333,7 @@ bool start(const Sn2Api* api) {
         SN2MM_WARN("terrain sampler init failed; terrain layer disabled");
     }
 
-    if (!installTickHook(base, api)) {
+    if (!registerWorldTick(api)) {
         return false;
     }
 
@@ -376,8 +358,13 @@ SN2_PLUGIN_ENTRY(api) {
     if (api == nullptr || api->struct_size < sizeof(Sn2Api) || api->abi_version != SN2_ABI_VERSION) {
         return 1;
     }
-    if (api->log == nullptr || api->hook_install == nullptr || api->register_draw == nullptr ||
-        api->resolve_symbol == nullptr) {
+    // The two services this plugin cannot work without: somewhere to draw and
+    // somewhere to touch the object graph from the game thread. `hook_install`
+    // is deliberately not required any more - the plugin makes no hooks of its
+    // own, so an older loader that has the hook manager but no world-tick
+    // dispatcher must fail here rather than start and draw a frozen disc.
+    if (api->log == nullptr || api->register_world_tick == nullptr ||
+        api->register_draw == nullptr || api->resolve_symbol == nullptr) {
         return 2;
     }
 
