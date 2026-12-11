@@ -167,14 +167,14 @@ LRESULT CALLBACK lowLevelMouse(int code, WPARAM wparam, LPARAM lparam) {
         case WM_MBUTTONUP:
             noteButton(2, false);
             break;
-        case WM_MOUSEWHEEL: {
-            // mouseData's high word is a signed multiple of WHEEL_DELTA
-            // (120). Its sign is already "positive = away from the user",
-            // which is ImGui's convention, so no flip.
-            const int delta = static_cast<short>(HIWORD(info->mouseData));
-            g_wheelMilli.fetch_add(delta * 1000 / WHEEL_DELTA, std::memory_order_relaxed);
+        case WM_MOUSEWHEEL:
+            // Deliberately NOT recorded. The hook swallows the wheel inside the
+            // disc and lets it through everywhere else, so the game keeps its own
+            // wheel. The zoom has to follow the same rule: recording every notch
+            // here and trusting the map to be on screen would rewrite the range
+            // while the player scrolls a hotbar or a menu, and the two rules would
+            // drift apart the moment either one changed.
             break;
-        }
         default:
             break;
     }

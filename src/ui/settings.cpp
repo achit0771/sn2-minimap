@@ -110,9 +110,20 @@ void settingsTick(const PointerState& pointer) {
     // own UI is not asking for the mouse. Otherwise scrolling a game menu (or
     // zoom-ing the sub's camera, whatever the game binds the wheel to) would
     // silently rewrite the minimap's range.
-    if (g_config.visible && !pointer.captured) {
+    //
+    // `pointer.wheel` is already disc-gated, and it has to be: the hook decides
+    // inside its own proc whether the notch is the map's, so the hit test runs at
+    // the instant the notch happens. Repeating it here would test where the
+    // cursor is a frame later - the wheel is spun and the cursor moves on, so a
+    // legitimate notch would be thrown away and, worse, a notch over the game
+    // would be counted. The visibility half stays here because the hook only
+    // knows the pixels, not whether the map is hidden.
+    if (g_config.visible && !pointer.captured && pointer.valid) {
         applyWheelZoom(pointer.wheel);
     }
+    // Otherwise the notch is simply not spent: dropping it is the point. Carrying
+    // it forward would move the range some frames after the player stopped
+    // scrolling, next to a map they had already hidden.
 }
 
 void settingsMapClick(const Painter& painter, const PlayerState& player,
@@ -140,9 +151,18 @@ void settingsMapClick(const Painter& painter, const PlayerState& player,
     // the projection rather than a units error in the log.
     const double worldX = player.location.X / 100.0 + dx;
     const double worldY = player.location.Y / 100.0 + dy;
-    SN2MM_INFO("map click: screen (%.0f, %.0f) -> offset (%.1f, %.1f) m -> world (%.1f, %.1f)",
-               static_cast<double>(pointer.x), static_cast<double>(pointer.y), dx, dy, worldX,
-               worldY);
+    // The heading and origin are printed with the answer because they are
+    // inputs, not context: the disc is drawn relative to the player's facing, so
+    // a click's world position is only checkable against the heading that was
+    // live when it landed. A test that reads the heading separately reads a
+    // different one - moving the cursor to the disc turns the camera - and the
+    // mismatch looks exactly like a broken projection.
+    SN2MM_INFO(
+        "map click: screen (%.0f, %.0f) heading %.2f deg from (%.1f, %.1f) -> offset (%.1f, %.1f) "
+        "m -> world (%.1f, %.1f)",
+        static_cast<double>(pointer.x), static_cast<double>(pointer.y),
+        player.heading * 180.0 / 3.14159265358979323846, player.location.X / 100.0,
+        player.location.Y / 100.0, dx, dy, worldX, worldY);
 }
 
 }  // namespace sn2mm
