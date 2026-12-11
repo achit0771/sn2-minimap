@@ -457,7 +457,10 @@ terrain group 1: 13 proxies, comps=1, -16.2 m at the player
       视角用 `AController::SetIgnoreLookInput` 门控。`tools/test_looklock.py` 实机：
       盘内拖动 `0.00°`（`+0x37a` 计数器 = 1）、盘外对照 `+15.70°`（= 0）；
       `tools/test_map_click.py` 点击/缩放全绿*
-- 全屏大地图（`M`）：平移（拖拽）、缩放、玩家居中
+- [x] 全屏大地图（`M`）：平移（拖拽）、缩放、玩家居中
+      —— *底图是离线烤的调色板位图（`assets/sn2map.bin`，5 级、64 色、
+      57.147 cm/px），运行时同色合并且按预算逐级放粗；见 NOTES《全屏大地图》。
+      实机：`M` 出图、拖拽平移、滚轮缩放、`C` 居中。**还没做的：点击插标记、迷雾***
 - 点击地图插标记 / 改名 / 换色 / 删除
 - 迷雾（§4.4）
 
@@ -491,7 +494,10 @@ sn2-minimap/
 │   ├── gen_offsets.py            # 生成 src/offsets.h（唯一地址表）
 │   ├── enter_world.py            # 驱动主菜单进存档（实机验证的前提）
 │   ├── deploy.py                 # 编译 + 部署到 mods/
-│   ├── test_palette.cpp 等       # 四个单测的源码
+│   ├── test_palette.cpp 等       # 七个单测的源码
+│   ├── bake_map.py               # 把 wiki 合成图烤成 assets/sn2map.bin（两段：python + C++）
+│   ├── bake_compress.cpp         # MSZIP 只能用 Windows 的 Compress()，zlib 写不出合法帧
+│   ├── wikimap/                  # 底图源图、8135 个带世界坐标的 wiki 点、投影拟合探针
 │   └── scratch/                  # 已退役的一次性探针（git 忽略）
 ├── src/
 │   ├── plugin.cpp                # SN2_PLUGIN_ENTRY：注册 world tick、注册绘制、读配置
@@ -502,12 +508,16 @@ sn2-minimap/
 │   │   ├── markers.cpp           # 标记扫描 + 分类 + 缓存 + 距离剔除
 │   │   └── terrain.cpp           # 高度采样（GetHeightAtLocation）+ 增量网格缓存
 │   ├── render/
-│   │   ├── draw.cpp / draw.h     # 绘制原语封装（圆/线/多边形/文字）
+│   │   ├── draw.cpp / draw.h     # 绘制原语封装（圆/线/多边形/文字）+ drawListStats
 │   │   ├── imgui_abi.h          # 从游戏 ImGui 上下文取 DrawList 的 ABI 声明
 │   │   ├── palette.h             # 深度色带（有单测，见下）
+│   │   ├── mapasset.cpp / .h     # 读 assets/sn2map.bin（调色板位图的五级金字塔 + 地点表）
 │   │   └── terrain_draw.cpp      # 屏幕块合并 + 深度分层上色
 │   └── ui/
 │       ├── minimap.cpp / .h      # 小地图布局与三轴读数
+│       ├── bigmap.cpp / .h       # 全屏大地图：底图选级/合并/落预算、点、玩家、状态条
+│       ├── basemap.h             # 二维贪心合并（纯函数，可单测）
+│       ├── basemapgrid.h         # 从 mip 里切一块栅格（纯函数，可单测）
 │       ├── config.h              # 全部可调项 + 颜色/缩放纯函数（可单测）
 │       ├── configfile.cpp / .h   # sn2minimap.json 读写 + 模板
 │       ├── settings.cpp / .h     # 运行时覆盖（控制台命令）
@@ -623,35 +633,44 @@ void build_minimap(const Player& p, const MarkerList& ms, float zoom, DrawList& 
 | **S3 雷达 MVP** | 圆盘 + 玩家箭头 + 指北 + 坐标深度文字 | 可玩的小地图 | 2 天 | ✅ 完成（含 `M`/`N`、读数字号与居中、JSON 配置热重载） |
 | **S4 标记层** | 信标 / 基地 / 载具扫描、距离剔除、图层开关 | 雷达完整 | 2 天 | ✅ 完成并实机验证（`59 shown, 59 in range`） |
 | **S5 地形** | 深度色带 | v0.2 主体 | 3~5 天 | ✅ 完成（在线采样，§4.3）；洞穴层与迷雾另计 |
-| **S6 大地图** | 全屏、平移缩放、点击标记、迷雾 | v0.2 完成 | 3~4 天 | ⬜ 未开始 |
+| **S6 大地图** | 全屏、平移缩放、点击标记、迷雾 | v0.2 完成 | 3~4 天 | 🟡 底图 + 平移缩放已完成（烤图 + 调色板位图 + 合并预算）；点击标记、迷雾未开始 |
 | **S7 打磨** | 性能、兼容降级、README | v1.0 | 2 天 | ⬜ 未开始 |
 
 实际工期：S0~S5 用了约 2 天（2 人在跑）。
 **地形（S5）原估 3~5 天且被标为「最硬」是对的** —— 真正花时间的不在写代码，而在
 排掉两条看似合理的路（读高度图、射线网格），见 §4.3 与 NOTES.md 的复盘。
 
-### 实际进度（2026-12-10 18:26 核对）
+### 实际进度（2026-12-11 21:25 核对）
 
-代码量：`src/` 5,308 行（27 个文件），`tools/` 61 个 .py（另有 4 个 .cpp 测试）。已解析 RVA 38 个。
+代码量：`src/` 8,166 行（41 个文件），`tools/` 76 个 .py（另有 8 个 .cpp 测试）。已解析 RVA 38 个。
 
 **能工作的**：DLL 注入、两个入口（加载器 world tick 分发读状态 / `ImGui::Render` 绘制）、
 GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、左上角圆盘绘制
 （底/环/网格/玩家箭头/指北 N/半径标注）、圆盘下方居中放大的三轴读数、切关卡不崩、
 标记层（信标/载具/基地，500ms 限频扫描 + 400m 剔除）、`M`/`N` 热键、
 `sn2minimap.json` 配置 + 热重载、**地形深度色带**（在线采样，见 §4.3）、
-**圆盘交互**（盘内点击/滚轮/拖动被钩子接管，含视角门控）。
+**圆盘交互**（盘内点击/滚轮/拖动被钩子接管，含视角门控）、
+**全屏大地图 `M`**（离线烤的调色板位图底图 + wiki 地点 + 拖拽平移 + 滚轮缩放 +
+`C` 居中；`Shift+M` 才是显隐圆盘）。
 插件化：作为 SN2Loader 的 `mods/sn2-minimap` 运行，与 sn2-lan 共存。
 
 **明确没做的**（不是「待完善」，是「不存在」）：
 - `opacity` 只作用于底盘，不影响边框/环/网格/图标
-- 迷雾、大地图、洞穴层 —— 一行都没有
+- 大地图上的点击插标记 / 改名 / 换色 / 删除
+- 迷雾、洞穴层 —— 一行都没有
 
 **已知的、可接受的不完美**：250/400 m 档圆盘最外圈（>400 m）无地形色带。
 不是采样没跑，是那里没有贴地 actor 能判决深族数值对错（§4.3），且深族在更远处本就不可验证。
 
-**验证状态**：`ctest` 四个 target 全绿（`geom` 36 项断言、`json` 45 项、`configfile` 32 项、
-`palette` 通道/色带回绕）；`tools/mutate.py` 对 `json.cpp`/`geom.h` 做 10 个定向变异，
-**10/10 被抓到**。地形、标记层均已实机验证。
+**验证状态**：`ctest` 七个 target 全绿（`geom` 36 项断言、`json` 45 项、`configfile` 32 项、
+`palette` 通道/色带回绕、`mapasset` 用 C++ 读回 python 烤的 `sn2map.bin`、
+`basemap` 合成网格咬合并语义、`basemap_asset` 在**真实**栅格上验矩形数落进预算）；
+`tools/mutate.py` 对 `json.cpp`/`geom.h` 做 10 个定向变异，
+**10/10 被抓到**。地形、标记层、大地图均已在实机验证。
+
+单独记两个数：`basemap_asset` 在 2560×1600 面板上最坏是 **1.33 m/px 的 11456 个矩形**
+（预算 12000），而裸 8 px 在 1.00 m/px 需要 **25669** —— 所以块大小不能固定，
+必须按预算重试放粗。矩形数**不是**尺度的单调函数，别用「放大就更便宜」来推。
 
 ---
 
@@ -669,8 +688,10 @@ GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、左�
 
 1. **洞穴层怎么判**（v0.3）。原计划的 `LineTraceSingleByChannel` 在本 build 不可用，
    需要另找一条「头顶是否封闭」的路，或者干脆用深度切片让玩家手动切。
-2. **大地图的交互方式**（v0.2）。ImGui 里滚轮要抢 IO，拖拽要处理焦点 —— 是做成
-   独立的 ImGui 窗口，还是继续画在 `GetForegroundDrawList` 上手写命中测试？
+2. ~~**大地图的交互方式**~~ → **定了：不建窗口，继续画在 `GetForegroundDrawList` 上，
+   命中测试手写**。理由：`ImGui::Begin` 会抢 IO、要处理 z-order 与焦点恢复，而这些
+   都在游戏自己的 UI 之外；而鼠标本来就有一层「盘内吞掉」的钩子（`mouseHookSetConsumeDisc`），
+   把面板换成「包含整个地图矩形的最小圆」就复用了同一套。已实机验证通过。
 3. **迷雾存档的粒度**（§4.4）。32×32 格是拍脑袋定的，没有实测依据；一格 32 m 在
    400 m 档上只有 12 px，可能太粗。
 

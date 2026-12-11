@@ -74,6 +74,20 @@ public:
     void arc(float cx, float cy, float radius, float a0, float a1, ImU32 col,
              float thickness = 1.0f, int segments = 48);
 
+    // Live draw-list counters, read straight out of the ImDrawList this frame
+    // is writing into. ImGui owns the vertex budget and silently stops emitting
+    // geometry once the index buffer would overflow, so "did my panel get cut
+    // off halfway" can only be answered from here rather than from how many
+    // calls we made.
+    struct DrawListStats {
+        int vertices = 0;      // VtxBuffer.Size
+        int indices = 0;       // IdxBuffer.Size
+        int commands = 0;      // CmdBuffer.Size
+        unsigned currentIdx = 0;  // _VtxCurrentIdx
+        unsigned flags = 0;    // ImDrawListFlags
+    };
+    DrawListStats drawListStats() const;
+
 private:
     void* drawList_ = nullptr;
     float width_ = 1920.0f;

@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "ui/configfile.h"
+#include "ui/bigmap.h"
 #include "ui/minimap.h"
 #include "util/log.h"
 
@@ -98,8 +99,27 @@ void settingsTick(const PointerState& pointer) {
     }
 
     if (pressedOnce('M')) {
-        g_config.visible = !g_config.visible;
-        SN2MM_INFO("overlay %s", g_config.visible ? "shown" : "hidden");
+        // M opens the big map, which is what a player reaching for a map expects
+        // and what PLAN.md §5 promised. Hiding the disc moved to Shift+M: the two
+        // are different answers to "I do not want to see this", and one key doing
+        // both would be a coin flip.
+        if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) {
+            g_config.visible = !g_config.visible;
+            SN2MM_INFO("overlay %s", g_config.visible ? "shown" : "hidden");
+        } else {
+            bigMapToggle();
+        }
+    }
+
+    // While the big map is open it owns the keyboard and the wheel: the disc is
+    // not on screen, so letting N or the wheel edit its zoom stop would be a
+    // change the player cannot see the result of.
+    if (bigMapIsOpen()) {
+        if (pressedOnce('C')) {
+            bigMap().followPlayer = true;
+            SN2MM_INFO("big map: following the player again");
+        }
+        return;
     }
 
     if (pressedOnce('N')) {

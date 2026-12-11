@@ -1,7 +1,8 @@
 # SN2 Minimap
 
-Subnautica 2 的小地图模组：屏幕左上角一个圆盘，画出海底深度色带、玩家朝向、
-信标/载具/基地，以及三行坐标读数。用 `M` / `N` 切缩放档，配置存在 JSON 里、改完即生效。
+Subnautica 2 的地图模组：屏幕左上角一个圆盘，画出海底深度色带、玩家朝向、
+信标/载具/基地，以及三行坐标读数；按 `M` 打开全屏大地图（北向上、可平移缩放、
+叠着 wiki 的地点）。配置存在 JSON 里、改完即生效。
 
 支持 **experimental 分支 CL-142521**（2026-12-08 构建；`version.json` 里
 `build_server_label` 是 `335_TEST_RELEASE02DEV_CL-142521_B-138`，`config = Test`）。
@@ -21,7 +22,10 @@ Subnautica 2 的小地图模组：屏幕左上角一个圆盘，画出海底深�
 - **地形层**：圆盘范围内按海底深度铺一层色带（浅青 → 深蓝，每 5 m 一档），
   由引擎**实时回答**高度，不读图也不烘焙
 - 圆盘下方三行居中读数：`DEPTH` 深度（米）、`HDG` 罗盘方位（度数 + 16 方位名，如 `HDG 061 ENE`）、`X / Y / Z` 坐标（米），字号是游戏字体的两倍并加粗
-- `M` / `N` 切缩放档（80 / 150 / 250 / 400 m），配置文件可改颜色、透明度、开关
+- `M` 打开全屏大地图，`Shift+M` 显示/隐藏圆盘，`N` 切圆盘缩放档（80 / 150 / 250 / 400 m），
+  配置文件可改颜色、透明度、开关
+- **大地图**（`M`）：北向上，拖拽平移、滚轮缩放、`C` 重新居中到玩家；底图来自 wiki 的
+  地形图，上面叠 wiki 的地点（5 类分色）和玩家自身位置
 
 标记不是靠 `GetAllActorsOfClass` 找的 —— 那条路走不通（游戏根本不实例化那些类）。
 改为遍历关卡 actor 数组按**类名**分类：`BP_Beacon_Scannable_C` 是信标，基地是一堆
@@ -32,7 +36,14 @@ Subnautica 2 的小地图模组：屏幕左上角一个圆盘，画出海底深�
 128×128 格覆盖 1 km，问到的结果按格缓存、有界时间片增量采样，稳态几乎不花时间。
 详见 `src/game/terrain.h` 与 [PLAN.md](PLAN.md) §4.3。
 
-还没有：迷雾（探索记录）、全屏大地图、洞穴层切片。这些是后续里程碑，见 [PLAN.md](PLAN.md)。
+大地图不是把一张图当纹理贴上去 —— 绘制层根本没有纹理接口（`Painter` 只会画矩形、
+圆和线）。所以底图是**离线烘焙**成「每格一个调色板索引」的多级分辨率位图
+（`assets/sn2map.bin`，由 `tools/bake_map.py` + `tools/bake_compress.cpp` 生成），
+运行时按当前尺度选一级、把同色相邻格合并成矩形再画。代价是调色板只有 64 色，
+换来的是不需要任何纹理 API 也能画出整张岛。详见 `src/render/mapasset.h` 与
+NOTES.md 的《全屏大地图》。
+
+还没有：迷雾（探索记录）、洞穴层切片。这些是后续里程碑，见 [PLAN.md](PLAN.md)。
 
 圆盘放在左上角，是因为游戏自己的 HUD 全挤在下面和右边（快捷栏在底部中央，状态在右下，任务在右上），左上角是唯一一块空着的角落。读数因此可以放在圆盘下方居中，不会撞上任何东西。
 
@@ -92,6 +103,7 @@ Subnautica 2 的小地图模组：屏幕左上角一个圆盘，画出海底深�
     mods\sn2-minimap\
         mod.json
         sn2-minimap.dll
+        sn2map.bin         <- 大地图底图，1.1 MB
 ```
 
 双击 `deploy.bat`，或者：
@@ -100,8 +112,11 @@ Subnautica 2 的小地图模组：屏幕左上角一个圆盘，画出海底深�
 python tools\deploy.py
 ```
 
-它会把 `build\sn2-minimap.dll` 和仓库根的 `mod.json` 一起复制过去。两个文件必须
-成对更新：加载器从 `mod.json` 读版本、从 DLL 取代码，两者对不上时它不会报警。
+它会把 `build\sn2-minimap.dll`、仓库根的 `mod.json` 和 `assets\sn2map.bin`
+一起复制过去。前两个必须成对更新：加载器从 `mod.json` 读版本、从 DLL 取代码，
+两者对不上时它不会报警。`sn2map.bin` 缺了不报错 —— 圆盘和所有实时功能照常工作，
+只有大地图的底图变成一块空面板（`deploy.py` 会打一条警告，并提示去跑
+`tools/bake_map.py`）。
 
 游戏还开着的时候脚本会拒绝执行 —— 插件 DLL 被加载器映射着，覆盖要么失败，要么
 更糟：写进一个仍被映射的文件，游戏在下次缺页时才崩，而不是在复制时崩。
@@ -150,7 +165,9 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-产物是 `build/sn2-minimap.dll`（约 366 KB，静态链接，不依赖 libstdc++）。
+产物是 `build/sn2-minimap.dll`（约 750 KB，静态链接，不依赖 libstdc++）。
+大地图底图不参与构建：`assets/sn2map.bin` 是签入仓库的产物，只有改了源图或
+投影参数时才需要重烤（见下）。
 
 跑一遍单测：
 
@@ -158,10 +175,29 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-四个：`geom`（圆盘变换）、`json`（设置解析）、`configfile`（首次运行写出的模板真的
-能被自己的解析器读回来）、`palette`（深度色带：每档颜色互不相同、越深越暗）。
+七个：`geom`（圆盘变换）、`json`（设置解析）、`configfile`（首次运行写出的模板真的
+能被自己的解析器读回来）、`palette`（深度色带：每档颜色互不相同、越深越暗）、
+`mapasset`（C++ 读回 python 烤出来的 `sn2map.bin`，两种语言一个文件格式，
+没有任何东西保证它们一致，只有这个测试保证）、`basemap`（矩形合并的合成用例）、
+`basemap_asset`（同一个合并在真实底图和真实面板尺寸下的矩形数 —— 数量是这个栅格
+的颜色布局的属性，合成用例看不出来）。
 `configfile` 跑的是真实文件系统，`tools/run_configfile_test.py`
 会先把 exe 拷到临时目录再执行。
+
+### 重新烤底图
+
+只有这三件事变了才需要：wiki 的源图、`tools/wikimap/markers.json`、投影参数。
+
+```
+python tools/bake_map.py
+```
+
+一条命令，但底下是两个程序：这个脚本用 Pillow 解码 webp、降采样到 5 级、量化到
+一个共用调色板，写出未压缩的中间文件，然后调用 `build/bake_compress.exe` 把每个块
+压成 MSZIP 写进 `assets/sn2map.bin`。分两步是因为两边工具链不同：Python 有唯一的
+webp 解码器，而 MSZIP 只有 Windows 压缩 API 能产出它自己认的帧（`zlib` 拼出来的帧
+API 拒绝接收，这段踩坑记在 NOTES.md）。只跑前半段用 `--stage-only`；打包器不存在时
+脚本会说明而不是假装成功。参数见 `tools/bake_map.py` 顶部。
 
 > 以前的 `smoke_test.exe` 没了。它验证的是「`tbs.dll` 代理能正确转发
 > `Tbsi_GetDeviceInfo`」，而插件版根本没有导出要转发 —— 加载器直接
@@ -215,12 +251,17 @@ src/
     terrain.h/.cpp   调 GetHeightAtLocation 采样海底高度，按格缓存
   render/
     imgui_abi.h      ImGui 的 ABI 切片（只声明用到的部分）
-    draw.h/.cpp      唯一接触 ImGui 的层
+    draw.h/.cpp      唯一接触 ImGui 的层（含 drawListStats：读回 ImDrawList 的
+                     vtx/idx 计数，用来判断「图被 16 位索引吃掉了」而不是「合并得少」）
     palette.h        深度 -> 颜色（纯函数，可单测）
     terrain_draw.h/.cpp  把高度网格画成圆盘内的色带
+    mapasset.h/.cpp  读回 assets/sn2map.bin（MSZIP via cabinet.dll）、按尺度选级
   ui/
     config.h         尺寸、颜色、开关
     minimap.h/.cpp   圆盘绘制
+    bigmap.h/.cpp    全屏大地图：面板、视图状态、平移缩放、wiki 点、状态栏
+    basemap.h        矩形合并（把同色相邻格并成矩形，纯函数，可单测）
+    basemapgrid.h    大地图的屏幕/世界换算与按块采样（纯函数）
     geom.h           圆盘投影、裁剪、贴边钳制
     settings.h/.cpp  设置加载
     configfile.h/.cpp 写模板、读回、热重载
@@ -248,10 +289,17 @@ tools/
   probe_seabed_anchor.py / probe_family_delta.py / probe_family_coverage.py
                      决定「问哪个 landscape 族」的取证脚本（见 PLAN.md §4.3）
   verify_markers.py / verify_readout.py   对截图核对标记与读数
+  bake_map.py        把 wiki 的 webp + markers.json 烤成 assets/sn2map.bin（前半段）
+  bake_compress.cpp  同上后半段：MSZIP 压缩（Windows 压缩 API）
+  wikimap/           烘焙的输入：simple.webp、markers.json、标定表、以及
+                     _probe_*.py（投影是怎么定下来的那份记录）
   test_geom.cpp      圆盘变换的单测，挂在 ctest 的 geom 上
   test_json.cpp      设置解析的单测
   test_configfile.cpp 首次运行模板的往返测试
   test_palette.cpp   深度色带的单测
+  test_mapasset.cpp  C++ 读回 python 烤出来的底图（真实文件，非合成）
+  test_basemap.cpp   矩形合并的合成用例
+  test_basemap_asset.cpp 合并在真实底图 + 真实面板尺寸下的矩形数与覆盖率
   mutate.py          往源码里注入错误，验证单测真的会失败
   scratch/           一次性探针（已被 .gitignore，NOTES 里按名字引用）
 ```
@@ -275,6 +323,19 @@ python tools/push_via_api.py achit0771/sn2-minimap <commit>
   行为不是 bug：那里没有采样点，也没有任何贴地 actor 能判决该显示哪一层。同一位置
   有两族 landscape 在回答（一族是真海床、一族比它低约 270 m 且差值不是常数），
   代码问所有族并**取最高的面** —— 俯视图该显示最上面的地板。250 m 档以内连续无裂缝。
+- **大地图只有一张底图，颜色是 64 色**。底图来自 wiki 的合成图，不是引擎数据，
+  所以它不会随游戏版本改变、也不会随海况变化；64 色是「一格一个字节 + 共用调色板」
+  的代价，海岸线和浅滩分得清，纹理细节分不清。
+- **大地图的矩形预算**。绘制层没有纹理，整张面板靠合并同色格成矩形来画；ImGui 的
+  16 位索引只够 16383 个四边形，一次超大面板全按 8 px 画会翻倍超支。做法是按 1.5x
+  逐级放粗直到落进 12000 以内，落不进去就放弃这一帧并打一条 WARN —— **宁可空一帧，
+  也不画半张**（画半张会被误读成采样 bug）。日志里 `drawlist: vtx .. idx ..` 就是
+  这条预算的读数。
+- **大地图还没有插标记**。`M` 开的是地图，点一下目前只是地图上的地面，不会留下记号；
+  点标记 / 改名 / 换色 / 删除和迷雾都还在 PLAN.md §5 里。
+- **底图依赖 `cabinet.dll`**。MSZIP 只有 Windows 自己的压缩 API 能解（`zlib` 不行，
+  见 NOTES.md），所以 DLL 多了一个系统库依赖 —— 它在每个 Windows 上都有，但这也
+  意味着底图格式换不得。
 - **只支持这一个构建**。别的版本会在前导码校验处拒绝启动，不会崩。
 - **和 SN2LAN 不再互相提防**。SN2LAN 也已经是加载器插件（`mods/sn2-lan/`），
   DLL 槽位由加载器统一持有，两边不再抢 `dwmapi.dll` 也不用各自规避 hook 点。

@@ -24,6 +24,11 @@ backup_*.dll
 
 # --- screenshots produced by tools/capture_window.py ---
 tools/capture_*.png
+# Ad-hoc captures saved straight into the repo root while measuring a frame
+# (zoom crops, full-screen grabs, menu stills). Same class of artefact as the
+# ones above: a NEAREST resize or a raw grab, reproducible by re-running the
+# capture, and never the thing that documents a finding.
+_*.png
 
 # --- python ---
 __pycache__/
@@ -57,6 +62,19 @@ tools/look_*.png
 tools/_*.txt
 tools/_*.json
 tools/_*.py
+
+# The exception to that rule: tools/wikimap/ holds real inputs, not probes. The
+# source image and the marker dump are what the map is baked from, and the probes
+# beside them are the record of how the projection was pinned down. Retired
+# probes from the terrain work still live in tools/scratch/.
+!tools/wikimap/**
+
+# Renders produced by those probes. Reproducible in seconds and 24 MB together:
+# the pipeline is (source.webp + markers.json + bake_map.py), not the intermediate
+# PNGs.
+tools/wikimap/out/
+tools/wikimap/*.png
+tools/wikimap/_mszip/
 
 # --- retired probes ---
 # Routes that were tried and ruled out — ray casts, heightmap-texture decoding,

@@ -24,6 +24,7 @@
 #include <sn2/sn2.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 #include "game/game.h"
@@ -31,6 +32,8 @@
 #include "game/terrain.h"
 #include "offsets.h"
 #include "render/draw.h"
+#include "render/mapasset.h"
+#include "ui/bigmap.h"
 #include "ui/input.h"
 #include "ui/gamewindow.h"
 #include "ui/minimap.h"
@@ -234,11 +237,35 @@ void drawCallback(void* drawList, void* io, void* user) {
     // `valid` and the sequence under this thread, and the pointer inside is
     // only stable while the copy came from one consistent publication.
     const TerrainSnapshot terrain = g_terrain.snapshot();
-    minimapDraw(g_painter, g_reader.player(), markers, terrain, settings());
+
+    // The big map covers the screen, so when it is up the disc is not drawn at
+    // all: two maps at once is a screen with no world left on it, and the disc
+    // underneath the panel would only be painting pixels nobody can see.
+    if (bigMapIsOpen()) {
+        if (pointer != nullptr) {
+            bigMapTick(*pointer, g_reader.player());
+        }
+        bigMapDraw(g_painter, g_reader.player(), settings());
+
+        // One line every 30 frames while the panel is up. The basemap is drawn
+        // in one unbounded batch, and the only way to tell "the merge is
+        // wasteful" from "ImGui refused the rest of the geometry" is to read
+        // back the list's own counters: a vertex count pinned at 65535 with
+        // indices at 65535 means the batch overflowed and everything after it
+        // was dropped, not that the merge produced few rectangles.
+        static int statsTick = 0;
+        if ((statsTick++ % 30) == 0) {
+            const Painter::DrawListStats st = g_painter.drawListStats();
+            SN2MM_INFO("drawlist: vtx %d idx %d cmd %d curidx %u flags 0x%X", st.vertices,
+                       st.indices, st.commands, st.currentIdx, st.flags);
+        }
+    } else {
+        minimapDraw(g_painter, g_reader.player(), markers, terrain, settings());
+    }
     // After the painter has a size, because the disc's centre and radius come
     // from it - a click handler that ran before this would use last frame's
     // geometry on the frame the window is resized.
-    if (pointer != nullptr) {
+    if (pointer != nullptr && !bigMapIsOpen()) {
         settingsMapClick(g_painter, g_reader.player(), *pointer);
     }
     // Tell the input hook which pixels belong to the map, so a click or drag
@@ -250,16 +277,41 @@ void drawCallback(void* drawList, void* io, void* user) {
         float cy = 0.0f;
         float r = 0.0f;
         bool consuming = false;
-        if (minimapDiscGeometry(g_painter, settings(), &cx, &cy, &r)) {
+
+        if (bigMapIsOpen()) {
+            // The big map is a rectangle and the hook knows one circle. A circle
+            // that contains the rectangle is the wrong shape in the corners: the
+            // camera would also stop turning in the four arcs just outside the
+            // panel. That is the safe direction to be wrong in - a corner where
+            // looking around stalls is obvious the moment it happens and costs
+            // one keypress to get out of (M), whereas a drag that starts on the
+            // panel and turns the camera is silent.
+            float x0 = 0.0f;
+            float y0 = 0.0f;
+            float x1 = 0.0f;
+            float y1 = 0.0f;
+            if (bigMapPanelRect(g_painter, &x0, &y0, &x1, &y1)) {
+                cx = (x0 + x1) * 0.5f;
+                cy = (y0 + y1) * 0.5f;
+                const float hw = (x1 - x0) * 0.5f;
+                const float hh = (y1 - y0) * 0.5f;
+                r = std::sqrt(hw * hw + hh * hh);
+                consuming = true;
+            }
+        } else if (minimapDiscGeometry(g_painter, settings(), &cx, &cy, &r)) {
+            consuming = true;
+        }
+
+        if (consuming) {
             POINT origin{static_cast<LONG>(cx), static_cast<LONG>(cy)};
             const HWND hwnd = gameWindow();
             if (hwnd != nullptr && ClientToScreen(hwnd, &origin)) {
                 mouseHookSetConsumeDisc(true, static_cast<float>(origin.x),
                                         static_cast<float>(origin.y), r);
-                consuming = true;
+            } else {
+                mouseHookSetConsumeDisc(false, 0.0f, 0.0f, 0.0f);
             }
-        }
-        if (!consuming) {
+        } else {
             mouseHookSetConsumeDisc(false, 0.0f, 0.0f, 0.0f);
         }
     }
@@ -340,6 +392,20 @@ bool start(const Sn2Api* api) {
         // Same policy as the markers: a missing landscape table costs the
         // bathymetry layer, not the radar.
         SN2MM_WARN("terrain sampler init failed; terrain layer disabled");
+    }
+
+    // The basemap is read once, here, and not on the frame the player first
+    // presses M: the ladder is 5.5 MB of pixels and a few milliseconds of MSZIP,
+    // both of which are a visible hitch if paid mid-frame. A missing file is not
+    // an error - the disc works without it and the big map falls back to its
+    // plain background - so this only logs.
+    if (!mapAsset().init()) {
+        SN2MM_WARN("big map basemap unavailable (%s); the panel will be empty",
+                   mapAsset().error());
+    } else {
+        SN2MM_INFO("big map basemap: %d rungs, %d palette entries, %zu wiki points",
+                   mapAsset().mipCount(), mapAsset().paletteCount(),
+                   mapAsset().points().size());
     }
 
     if (!registerWorldTick(api)) {

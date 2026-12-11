@@ -1,0 +1,543 @@
+// bigmap.cpp - the fullscreen map.
+//
+// Three layers, drawn in this order:
+//
+//   1. the basemap, from assets/sn2map.bin - one rectangle per run of equal
+//      palette index, walking the panel in screen blocks. This is the same
+//      merge-the-runs trick terrain_draw.cpp uses, for the same reason: the
+//      alternative is a texture, and the draw path has no texture API;
+//   2. the wiki's named points, as dots with a label when the view is close
+//      enough for a label to mean something;
+//   3. the player, the frame and the status line.
+//
+// Everything is north-up. The disc rotates because it answers "what is around
+// me"; a reference map that rotated would be unreadable, and every map in the
+// genre agrees.
+#include "ui/bigmap.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+
+#include "render/mapasset.h"
+#include "ui/basemap.h"
+#include "ui/basemapgrid.h"
+#include "util/log.h"
+
+namespace sn2mm {
+
+namespace {
+
+BigMapState g_state;
+
+// The panel: the client area, inset. A margin rather than full bleed so the
+// frame is visible against the world behind it, and so the game's own HUD at the
+// bottom does not sit exactly on the map's edge.
+constexpr float kMarginPx = 48.0f;
+
+// Block the basemap samples at, in pixels, before any coarsening. Same value and
+// same reasoning as terrain_draw: a sample per 8 px is about the finest the baked
+// rungs carry, and the merge below is what makes the count affordable rather than
+// a coarse block.
+constexpr float kBaseBlockPx = 8.0f;
+
+// Coarsest block the retry loop will fall back to. At 64 px a 2560x1600 panel is
+// 40x25 blocks - visibly chunky, but a fullscreen map of the whole island at that
+// zoom has nothing finer to show anyway.
+constexpr float kMaxBlockPx = 64.0f;
+
+// Rectangles the basemap may spend in one frame.
+//
+// ImGui's 16-bit index buffer holds 16383 quads, and the mod is not the only
+// thing drawing in the frame: the disc, the markers, the game's own HUD and the
+// loader all share it. 12000 leaves a wide margin and still covers the measured
+// worst case (8200 at 16 px blocks over a 2560x1600 panel).
+constexpr int kMaxBasemapRects = 12000;
+
+// Cells the sampling grid may hold. A 2560x1600 panel at 8 px is 64000 cells, so
+// this only bites on absurd sizes; it is here so the retry loop cannot be handed
+// a grid that takes longer to build than the frame it is drawn in.
+constexpr double kMaxGridCells = 250000.0;
+
+// How many times the block may be coarsened before giving up. Four steps of 1.5x
+// is more than 5x the block, which is past kMaxBlockPx from any starting point.
+constexpr int kMaxMergeAttempts = 6;
+
+// How far in and out the wheel can go, in metres per pixel. The wide end shows
+// the whole 3276 m square in a 1600 px panel with a little to spare; the close
+// end is past the finest rung (1.6 m per texel), where zooming further would only
+// enlarge texels.
+constexpr double kMinMetresPerPixel = 0.05;
+constexpr double kMaxMetresPerPixel = 3.0;
+
+// One wheel notch multiplies the scale by this. 1.2 is about four notches per
+// doubling: fast enough to traverse the map, slow enough not to overshoot a
+// region.
+constexpr double kZoomStep = 1.2;
+
+// Zoom at which point labels start appearing, in metres per pixel. Above it the
+// panel is showing kilometres and every label would collide with the next; below
+// it there is room for names.
+constexpr double kLabelMetresPerPixel = 0.9;
+
+struct Panel {
+    float x0;
+    float y0;
+    float x1;
+    float y1;
+};
+
+Panel panelFor(const Painter& painter) {
+    const float w = painter.width();
+    const float h = painter.height();
+    return Panel{kMarginPx, kMarginPx, w - kMarginPx, h - kMarginPx};
+}
+
+// The view's centre in world centimetres, resolved for this frame: a following
+// view tracks the player, a panned one keeps what it was given.
+void resolveCentre(const PlayerState& player, double* outX, double* outY) {
+    if (g_state.followPlayer && player.valid) {
+        g_state.centreX = player.location.X;
+        g_state.centreY = player.location.Y;
+    }
+    *outX = g_state.centreX;
+    *outY = g_state.centreY;
+}
+
+// The panel in the state's own terms, for the paths that have no Painter. Must
+// match panelFor() exactly: a click that lands in a different rectangle from the
+// one drawn is the classic hit-test drift, and it is invisible until someone
+// clicks near the edge.
+Panel panelFromState() {
+    return Panel{kMarginPx, kMarginPx, g_state.panelWidth - kMarginPx,
+                 g_state.panelHeight - kMarginPx};
+}
+
+void clampToMap() {
+    // Keep the view centre on the wiki's square. Letting it wander off would
+    // leave the panel an empty frame with no way back except the centre key,
+    // which is a dead end a player reaches by dragging once too far.
+    g_state.centreX = std::clamp(g_state.centreX, kMapMinX, kMapMaxX);
+    g_state.centreY = std::clamp(g_state.centreY, kMapMinY, kMapMaxY);
+}
+
+double mipScaleFor(double metresPerPixel) { return metresPerPixel; }
+
+// World -> screen. North is up, so +Y goes up the screen and screen Y increases
+// downward: the Y term is negated. The X term is not mirrored - the wiki's square
+// and the game's world share the handedness, which _probe_affine.py checks by
+// fitting markers well away from the centre (a mirror is invisible near it).
+void worldToScreenImpl(double xCm, double yCm, double centreX, double centreY,
+                       double metresPerPixel, const Panel& panel, float* outX, float* outY) {
+    const double pxPerCm = 1.0 / (metresPerPixel * 100.0);
+    const double cx = (panel.x0 + panel.x1) * 0.5;
+    const double cy = (panel.y0 + panel.y1) * 0.5;
+    *outX = static_cast<float>(cx + (xCm - centreX) * pxPerCm);
+    *outY = static_cast<float>(cy - (yCm - centreY) * pxPerCm);
+}
+
+void screenToWorldImpl(float screenX, float screenY, double centreX, double centreY,
+                       double metresPerPixel, const Panel& panel, double* outX, double* outY) {
+    const double cmPerPx = metresPerPixel * 100.0;
+    const double cx = (panel.x0 + panel.x1) * 0.5;
+    const double cy = (panel.y0 + panel.y1) * 0.5;
+    *outX = centreX + (static_cast<double>(screenX) - cx) * cmPerPx;
+    *outY = centreY - (static_cast<double>(screenY) - cy) * cmPerPx;
+}
+
+// The basemap: sample the panel into a block grid, then cover it with merged
+// rectangles.
+//
+// History, because both earlier shapes are still visible in the code around it.
+// The first version merged runs along each row; on this data (a photograph with
+// a 64-colour palette whose coastline changes colour every few blocks) that was
+// ~300 rectangles per row, and the panel held about 55 rows before ImGui's
+// 16-bit index space ran out - the map stopped dead mid-screen.
+//
+// The second merged runs down each column instead, which fit much better, but
+// measured 83694 vertices for one 2560x1600 panel: still over the 65535-index
+// ceiling. Merging in two dimensions - take the run to the right, then extend
+// that whole run downward while every cell still matches - is what tools/
+// test_basemap.cpp checks and tools/test_basemap_asset.cpp measures on the real
+// raster.
+//
+// That measurement is the reason the block size is not a constant. Against
+// assets/sn2map.bin, 8 px blocks need about 8900 rectangles for the whole island
+// at 3.00 m/px but about 25700 at 1.00 m/px: a close zoom shows a small patch of
+// world at full detail, so it has *more* colour changes per screen, not fewer. A
+// fixed block cannot satisfy both. So the block is chosen per view by the loop
+// below, and the chosen one is remembered per zoom so a steady view does not pay
+// for the search every frame.
+//
+// Two budgets, both real:
+//   * ImGui indexes with 16 bits, one index per vertex, so the *frame* holds
+//     16383 quads at most and the mod is not the only thing drawing. The
+//     basemap therefore aims under kMaxBasemapRects and leaves the rest alone;
+//   * when a grid is still over budget the fix is a coarser block, not a
+//     shorter list: a truncated list is the black-bottom-half bug again.
+
+// What the last successful pass needed, so the next frame starts there instead of
+// re-searching from 8 px. Keyed on zoom only: panning keeps the colour statistics
+// roughly constant (it shows neighbouring ground at the same scale), while zooming
+// changes them by the factor the loop is compensating for.
+struct BlockHint {
+    double metresPerPixel = -1.0;
+    double block = 0.0;
+};
+BlockHint g_blockHint;
+
+// Picks a block size for this view and fills `rects`. Returns the rectangle count,
+// or -1 if even the coarsest block was over budget. `cols`, `rows` and `block` are
+// returned through the pointers because the draw pass needs the same geometry the
+// merge used - deriving it again is how edges drift.
+int planBasemap(const MapAsset& map, const Panel& panel, double centreX, double centreY,
+                double metresPerPixel, std::vector<int16_t>& grid,
+                std::vector<unsigned char>& marks, std::vector<MapRect>& rects, int* outCols,
+                int* outRows, double* outBlock) {
+    const double panelW = static_cast<double>(panel.x1 - panel.x0);
+    const double panelH = static_cast<double>(panel.y1 - panel.y0);
+    if (panelW <= 0.0 || panelH <= 0.0) {
+        return -1;
+    }
+
+    // Start where the last pass at this zoom ended. Zoom changes continuously
+    // under the wheel, so the hint only matches exactly on a settled view; a
+    // stale hint is still a valid starting point, and the loop verifies it.
+    double block = (g_blockHint.metresPerPixel == metresPerPixel && g_blockHint.block > 0.0)
+                       ? g_blockHint.block
+                       : kBaseBlockPx;
+
+    // A very large panel would otherwise build a grid of millions of cells just
+    // to throw it away, so the starting block also respects a cell cap.
+    const double cellsAtStart = (panelW / block) * (panelH / block);
+    if (cellsAtStart > kMaxGridCells) {
+        block *= std::sqrt(cellsAtStart / kMaxGridCells);
+    }
+
+    const BasemapView view{panel.x0, panel.y0,     panel.x1,
+                           panel.y1, centreX,      centreY,
+                           metresPerPixel * 100.0};
+
+    int count = -1;
+    for (int attempt = 0; attempt < kMaxMergeAttempts; ++attempt) {
+        const int cols = static_cast<int>(std::ceil(panelW / block));
+        const int rows = static_cast<int>(std::ceil(panelH / block));
+        if (cols <= 0 || rows <= 0) {
+            return -1;
+        }
+        const size_t cells = static_cast<size_t>(cols) * static_cast<size_t>(rows);
+        grid.resize(cells);
+        marks.resize(cells);
+
+        // One sample per block, at the block's centre (basemapFillGrid says why).
+        const int mip = map.mipForBlockSize(mipScaleFor(metresPerPixel), block);
+        basemapFillGrid(map, view, block, mip, cols, rows, grid.data());
+
+        count = mergeRects(grid.data(), cols, rows, marks.data(), rects.data(), kMaxBasemapRects);
+        *outCols = cols;
+        *outRows = rows;
+        *outBlock = block;
+        if (count <= kMaxBasemapRects) {
+            g_blockHint.metresPerPixel = metresPerPixel;
+            g_blockHint.block = block;
+            return count;
+        }
+        // Over budget: coarsen. Stepping by 1.5x rather than doubling keeps the
+        // block as close to native as the budget allows - the difference between
+        // 12 px and 16 px blocks is visible on a coastline.
+        block *= 1.5;
+        if (block > kMaxBlockPx) {
+            block = kMaxBlockPx;
+        }
+    }
+    return -1;
+}
+
+void drawBasemap(Painter& p, const Panel& panel, double centreX, double centreY,
+                 double metresPerPixel) {
+    const MapAsset& map = mapAsset();
+    if (!map.ready()) {
+        return;
+    }
+
+    // Scratch for the grid and the merge. Static because this runs per frame and
+    // the buffers are hundreds of kilobytes; resized rather than freed so the
+    // steady state allocates nothing.
+    static std::vector<int16_t> grid;
+    static std::vector<unsigned char> marks;
+    static std::vector<MapRect> rects(kMaxBasemapRects);
+
+    int cols = 0;
+    int rows = 0;
+    double block = kBaseBlockPx;
+    const int count =
+        planBasemap(map, panel, centreX, centreY, metresPerPixel, grid, marks, rects, &cols, &rows,
+                    &block);
+
+    if (count < 0) {
+        // Even the coarsest grid did not fit. Drawing the first kMaxBasemapRects
+        // would paint the top of the panel and leave the rest as background, so
+        // nothing is drawn and the log says why once.
+        static bool warned = false;
+        if (!warned) {
+            warned = true;
+            SN2MM_WARN("basemap over budget %d even at %.0f px blocks; not drawn", kMaxBasemapRects,
+                       block);
+        }
+        return;
+    }
+    if (count == 0) {
+        return;
+    }
+
+    // Edges come from the same block and origin the merge used, so adjacent
+    // rectangles share an edge exactly and no seam shows between them.
+    for (int k = 0; k < count; ++k) {
+        const MapRect& r = rects[static_cast<size_t>(k)];
+        const float x0 = static_cast<float>(static_cast<double>(panel.x0) + r.x * block);
+        const float y0 = static_cast<float>(static_cast<double>(panel.y0) + r.y * block);
+        const float x1 = std::min(
+            static_cast<float>(static_cast<double>(panel.x0) + (r.x + r.w) * block), panel.x1);
+        const float y1 = std::min(
+            static_cast<float>(static_cast<double>(panel.y0) + (r.y + r.h) * block), panel.y1);
+        p.rectFilled(x0, y0, x1, y1, map.paletteColour(r.index));
+    }
+
+    // One line per zoom change, not per frame: this is the number that decides
+    // whether the map is chunky, and it is otherwise invisible.
+    static double loggedMpp = -1.0;
+    if (loggedMpp != metresPerPixel) {
+        loggedMpp = metresPerPixel;
+        SN2MM_DEBUG("basemap: %.2f m/px, %.1f px blocks, %d rects (%dx%d)", metresPerPixel, block,
+                    count, cols, rows);
+    }
+}
+
+// A marker dot plus, when the view is close enough, its name.
+void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centreY,
+                    double metresPerPixel, const Config& cfg) {
+    if (!cfg.bigMapShowPoints) {
+        return;
+    }
+    const MapAsset& map = mapAsset();
+    if (!map.ready()) {
+        return;
+    }
+
+    const bool label = metresPerPixel <= kLabelMetresPerPixel;
+    const float size = p.baseTextSize();
+    int drawn = 0;
+
+    for (const MapPoint& point : map.points()) {
+        float sx = 0.0f;
+        float sy = 0.0f;
+        worldToScreenImpl(point.xCm, point.yCm, centreX, centreY, metresPerPixel, panel, &sx, &sy);
+        // Inside the panel only: the panel is the map, and a dot outside it
+        // would be drawn over the game.
+        if (sx < panel.x0 || sx > panel.x1 || sy < panel.y0 || sy > panel.y1) {
+            continue;
+        }
+        const uint32_t colour = kMapCategoryColour[point.category < kMapCategoryCount
+                                                       ? point.category
+                                                       : (kMapCategoryCount - 1)];
+        p.circleFilled(sx, sy, 3.0f, colour);
+        p.circle(sx, sy, 3.0f, 0xC0000000u, 1.0f);
+
+        if (label && drawn < cfg.bigMapMaxLabels) {
+            p.textSized(sx + 5.0f, sy - size * 0.5f, 0xFFE8E8E8u, point.name.c_str(), size);
+            ++drawn;
+        }
+    }
+}
+
+void drawPlayer(Painter& p, const Panel& panel, const PlayerState& player, double centreX,
+                double centreY, double metresPerPixel, const Config& cfg) {
+    if (!player.valid) {
+        return;
+    }
+    float sx = 0.0f;
+    float sy = 0.0f;
+    worldToScreenImpl(player.location.X, player.location.Y, centreX, centreY, metresPerPixel, panel,
+                      &sx, &sy);
+    if (sx < panel.x0 || sx > panel.x1 || sy < panel.y0 || sy > panel.y1) {
+        // Off-panel: pin the arrow to the edge with a hollow ring so the player
+        // can still see which way they are, which is the one thing a panned map
+        // otherwise loses.
+        sx = std::clamp(sx, panel.x0 + 8.0f, panel.x1 - 8.0f);
+        sy = std::clamp(sy, panel.y0 + 8.0f, panel.y1 - 8.0f);
+        p.circle(sx, sy, 6.0f, cfg.colPlayer, 2.0f);
+        return;
+    }
+    // Same arrow as the disc, in map orientation: the heading is a world angle,
+    // and north-up means the arrow points where the player points. The arrow's
+    // local +Y is screen -Y, so a heading of -pi/2 (north) has to come out
+    // pointing up.
+    const double h = player.heading;
+    const float tipX = static_cast<float>(sx + std::cos(h) * 10.0);
+    const float tipY = static_cast<float>(sy - std::sin(h) * 10.0);
+    const float leftX = static_cast<float>(sx + std::cos(h + 2.5) * 7.0);
+    const float leftY = static_cast<float>(sy - std::sin(h + 2.5) * 7.0);
+    const float rightX = static_cast<float>(sx + std::cos(h - 2.5) * 7.0);
+    const float rightY = static_cast<float>(sy - std::sin(h - 2.5) * 7.0);
+    p.triangleFilled(tipX, tipY, leftX, leftY, rightX, rightY, cfg.colPlayer);
+    p.circle(sx, sy, 2.0f, 0xFF000000u);
+}
+
+void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, double centreX,
+                double centreY, double metresPerPixel, const Config& cfg) {
+    char line[192];
+    const double spanM = (panel.x1 - panel.x0) * metresPerPixel;
+    std::snprintf(line, sizeof(line),
+                  "M  close      wheel  zoom      drag  pan      C  centre on me      "
+                  "%.0f m across",
+                  spanM);
+    const float size = p.baseTextSize() * 1.1f;
+
+    // A strip along the bottom inside the frame, so it never covers the map's
+    // own content at the top where the interesting coast usually is.
+    const float strip = size + 12.0f;
+    p.rectFilled(panel.x0, panel.y1 - strip, panel.x1, panel.y1, 0xC0100A08u);
+    p.textSized(panel.x0 + 12.0f, panel.y1 - strip + 6.0f, cfg.colText, line, size);
+
+    if (player.valid) {
+        char where[96];
+        std::snprintf(where, sizeof(where), "X %.0f  Y %.0f   %s", centreX / 100.0, centreY / 100.0,
+                      g_state.followPlayer ? "following" : "panned");
+        const float w = p.textWidth(where) * (size / p.baseTextSize());
+        p.textSized(panel.x1 - 12.0f - w, panel.y1 - strip + 6.0f, cfg.colText, where, size);
+    }
+}
+
+}  // namespace
+
+BigMapState& bigMap() { return g_state; }
+
+bool bigMapIsOpen() { return g_state.open; }
+
+void bigMapToggle() {
+    g_state.open = !g_state.open;
+    if (g_state.open) {
+        // Start where the player is, every time. A map that reopened where it was
+        // last left would be a map the player has to re-find themselves on, and
+        // the one question the key answers is "where am I".
+        g_state.followPlayer = true;
+        g_state.dragging = false;
+        g_state.pressedCount = 0;
+        if (g_state.metresPerPixel <= 0.0) {
+            g_state.metresPerPixel = 1.0;
+        }
+        SN2MM_INFO("big map opened at %.3f m/px", g_state.metresPerPixel);
+    } else {
+        g_state.dragging = false;
+        SN2MM_INFO("big map closed");
+    }
+}
+
+void bigMapTick(const PointerState& pointer, const PlayerState& player) {
+    if (!g_state.open) {
+        return;
+    }
+
+    // Zoom first: the pan below is expressed in pixels and converted with the
+    // scale, so acting on the new scale for this frame's motion is the ordering a
+    // player expects (they scroll and drag in the same gesture).
+    if (pointer.valid && pointer.wheel != 0.0f) {
+        g_state.metresPerPixel *= std::pow(kZoomStep, -static_cast<double>(pointer.wheel));
+        g_state.metresPerPixel =
+            std::clamp(g_state.metresPerPixel, kMinMetresPerPixel, kMaxMetresPerPixel);
+        // Zoom is about the centre, not the cursor. Cursor-anchored zoom needs
+        // the pointer to stay put while the wheel turns, which is true on a
+        // trackpad and not on a mouse; centring is the behaviour that is never
+        // surprising.
+    }
+
+    if (!pointer.valid) {
+        g_state.dragging = false;
+        return;
+    }
+
+    if (pointer.pressed[0]) {
+        g_state.dragging = true;
+        g_state.dragStartX = pointer.x;
+        g_state.dragStartY = pointer.y;
+        resolveCentre(player, &g_state.dragStartCentreX, &g_state.dragStartCentreY);
+    }
+    if (pointer.down[0] && g_state.dragging) {
+        // Pan from the press point rather than integrating per-frame deltas: a
+        // dropped frame then costs nothing, and the map cannot drift away from
+        // the cursor.
+        const double cmPerPx = g_state.metresPerPixel * 100.0;
+        g_state.centreX =
+            g_state.dragStartCentreX - (static_cast<double>(pointer.x) - g_state.dragStartX) * cmPerPx;
+        g_state.centreY =
+            g_state.dragStartCentreY + (static_cast<double>(pointer.y) - g_state.dragStartY) * cmPerPx;
+        if (std::fabs(pointer.x - g_state.dragStartX) > 2.0f ||
+            std::fabs(pointer.y - g_state.dragStartY) > 2.0f) {
+            // Only a drag that actually moved stops the follow. A click that
+            // jitters by a pixel is still a click.
+            g_state.followPlayer = false;
+        }
+        clampToMap();
+    }
+    if (!pointer.down[0]) {
+        g_state.dragging = false;
+    }
+}
+
+void bigMapDraw(Painter& painter, const PlayerState& player, const Config& cfg) {
+    if (!g_state.open || !painter.ready()) {
+        return;
+    }
+    const Panel panel = panelFor(painter);
+    g_state.panelWidth = painter.width();
+    g_state.panelHeight = painter.height();
+
+    // The frame is opaque: a map read against the game's own lighting is a map
+    // whose colours change as you swim.
+    painter.rectFilled(panel.x0, panel.y0, panel.x1, panel.y1, 0xFF0A1620u);
+
+    double centreX = 0.0;
+    double centreY = 0.0;
+    resolveCentre(player, &centreX, &centreY);
+    if (g_state.followPlayer) {
+        clampToMap();
+    }
+
+    drawBasemap(painter, panel, centreX, centreY, g_state.metresPerPixel);
+    drawWikiPoints(painter, panel, centreX, centreY, g_state.metresPerPixel, cfg);
+    drawPlayer(painter, panel, player, centreX, centreY, g_state.metresPerPixel, cfg);
+
+    painter.rect(panel.x0, panel.y0, panel.x1, panel.y1, cfg.colBorder, 2.0f);
+    drawStatus(painter, panel, player, centreX, centreY, g_state.metresPerPixel, cfg);
+}
+
+bool bigMapPanelRect(const Painter& painter, float* outX0, float* outY0, float* outX1,
+                     float* outY1) {
+    if (!g_state.open) {
+        return false;
+    }
+    const Panel panel = panelFor(painter);
+    *outX0 = panel.x0;
+    *outY0 = panel.y0;
+    *outX1 = panel.x1;
+    *outY1 = panel.y1;
+    return true;
+}
+
+void bigMapScreenToWorld(double screenX, double screenY, double* outX, double* outY) {
+    // The caller has to ask for a centre first: this uses the state's own, which
+    // resolveCentre() keeps in step with the frame that was just drawn.
+    const Panel panel = panelFromState();
+    screenToWorldImpl(static_cast<float>(screenX), static_cast<float>(screenY), g_state.centreX,
+                      g_state.centreY, g_state.metresPerPixel, panel, outX, outY);
+}
+
+void bigMapWorldToScreen(double xCm, double yCm, float* outX, float* outY) {
+    const Panel panel = panelFromState();
+    worldToScreenImpl(xCm, yCm, g_state.centreX, g_state.centreY, g_state.metresPerPixel, panel,
+                      outX, outY);
+}
+
+}  // namespace sn2mm

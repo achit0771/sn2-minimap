@@ -34,6 +34,10 @@ from gamepaths import game_dir  # noqa: E402
 MOD_ID = "sn2-minimap"
 DLL_NAME = "sn2-minimap.dll"
 MANIFEST = "mod.json"
+# The baked wiki map. Not optional: without it the big map has no basemap and
+# draws an empty rectangle, so a deploy that forgets it produces a build that
+# looks broken in exactly one feature.
+ASSET = os.path.join("assets", "sn2map.bin")
 
 
 def find_build(explicit):
@@ -99,7 +103,18 @@ def main():
     destination = os.path.join(target, "mods", MOD_ID)
     os.makedirs(destination, exist_ok=True)
 
-    for source in (manifest, os.path.join(build, DLL_NAME)):
+    sources = [manifest, os.path.join(build, DLL_NAME)]
+    asset = os.path.join(ROOT, ASSET)
+    if not os.path.isfile(asset):
+        # A warning rather than a refusal: the disc and every live feature work
+        # without it, and refusing to deploy would block a build that can still be
+        # tested. The message says which feature is missing.
+        print("warning: %s not found; the big map will have no basemap "
+              "(run tools/bake_map.py)" % ASSET, file=sys.stderr)
+    else:
+        sources.append(asset)
+
+    for source in sources:
         shutil.copy2(source, os.path.join(destination, os.path.basename(source)))
 
     # The mod keeps its own log beside the settings file it writes. Removing it
@@ -113,6 +128,8 @@ def main():
     print("deployed to %s" % destination)
     print("  %s" % DLL_NAME)
     print("  %s" % MANIFEST)
+    if os.path.isfile(asset):
+        print("  %s" % os.path.basename(ASSET))
     return 0
 
 

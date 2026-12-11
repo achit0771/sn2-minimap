@@ -32,6 +32,8 @@ add_library(sn2minimap SHARED
     src/game/terrain.cpp
     src/render/draw.cpp
     src/render/terrain_draw.cpp
+    src/render/mapasset.cpp
+    src/ui/bigmap.cpp
     src/ui/minimap.cpp
     src/ui/settings.cpp
     src/ui/input.cpp
@@ -44,6 +46,10 @@ add_library(sn2minimap SHARED
 )
 
 sn2_add_plugin(sn2minimap)
+# The basemap is MSZIP-packed, and MSZIP has no decompressor in libz or in zlib:
+# the only implementation that reads the frames the baker writes is the one behind
+# CreateDecompressor/Decompress, which lives in cabinet.dll. See NOTES.md.
+target_link_libraries(sn2minimap PRIVATE cabinet)
 target_include_directories(sn2minimap PRIVATE src sdk/include)
 # The loader's own build strips MinGW's exception personality and links
 # -static-libgcc/-static-libstdc++, so a plugin built the same way loads into an
@@ -77,6 +83,42 @@ add_executable(test_palette tools/test_palette.cpp)
 target_include_directories(test_palette PRIVATE src)
 target_link_options(test_palette PRIVATE -static -static-libgcc -static-libstdc++)
 add_test(NAME palette COMMAND test_palette)
+
+# --- map asset test --------------------------------------------------------
+# assets/sn2map.bin is written by tools/bake_map.py and read by
+# src/render/mapasset.cpp: two programs, two languages, one file format. Nothing
+# makes them agree except this test, which parses the real shipped file. A
+# mismatch here is a silently wrong map, not a crash, which is exactly the class
+# of defect a screenshot does not reveal.
+add_executable(test_mapasset tools/test_mapasset.cpp src/render/mapasset.cpp src/util/log.cpp)
+target_include_directories(test_mapasset PRIVATE src sdk/include)
+target_compile_definitions(test_mapasset PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+target_link_libraries(test_mapasset PRIVATE cabinet)
+target_link_options(test_mapasset PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME mapasset COMMAND test_mapasset ${CMAKE_CURRENT_SOURCE_DIR}/assets/sn2map.bin)
+
+# --- basemap merge test ----------------------------------------------------
+# The fullscreen map covers the panel with merged rectangles, and the merge is
+# the only thing standing between a 1600 px panel and ImGui's 16-bit index
+# budget. Its failure mode is not a crash but a half-drawn map, which reads as a
+# sampler bug; see tools/test_basemap.cpp for the properties that tell them
+# apart. Header-only, so no game and no asset needed.
+add_executable(test_basemap tools/test_basemap.cpp)
+target_include_directories(test_basemap PRIVATE src)
+target_link_options(test_basemap PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME basemap COMMAND test_basemap)
+
+# The same merge, but against assets/sn2map.bin and a real fullscreen panel. The
+# synthetic test cannot see the thing that broke: the rectangle count is a
+# property of this raster's colour layout. Needs the asset, hence mapasset.cpp.
+add_executable(test_basemap_asset
+    tools/test_basemap_asset.cpp src/render/mapasset.cpp src/util/log.cpp)
+target_include_directories(test_basemap_asset PRIVATE src sdk/include)
+target_compile_definitions(test_basemap_asset PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+target_link_libraries(test_basemap_asset PRIVATE cabinet)
+target_link_options(test_basemap_asset PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME basemap_asset
+    COMMAND test_basemap_asset ${CMAKE_CURRENT_SOURCE_DIR}/assets/sn2map.bin)
 
 # --- config file test ------------------------------------------------------
 # The template the mod writes on first run is assembled by hand out of strings.

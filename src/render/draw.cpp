@@ -19,6 +19,15 @@ namespace {
 constexpr std::ptrdiff_t kDrawListSharedDataOffset = 0x38;
 constexpr std::ptrdiff_t kSharedDataFontSizeOffset = 0x20;
 
+// ImDrawList's own buffers (PDB: CmdBuffer +0x00, IdxBuffer +0x10, VtxBuffer
+// +0x20, Flags +0x30, _VtxCurrentIdx +0x34). ImVector puts Size first, so the
+// counter sits at the start of each buffer.
+constexpr std::ptrdiff_t kDrawListCmdBufferSize = 0x00;
+constexpr std::ptrdiff_t kDrawListIdxBufferSize = 0x10;
+constexpr std::ptrdiff_t kDrawListVtxBufferSize = 0x20;
+constexpr std::ptrdiff_t kDrawListFlags = 0x30;
+constexpr std::ptrdiff_t kDrawListCurrentIdx = 0x34;
+
 template <typename T>
 T resolve(uintptr_t base, uintptr_t rva, const char* name, const char* loaderName) {
     T fn = reinterpret_cast<T>(symbolAddress(base, rva, loaderName));
@@ -130,6 +139,20 @@ void Painter::beginFrame(void* drawList) {
             }
         }
     }
+}
+
+Painter::DrawListStats Painter::drawListStats() const {
+    DrawListStats stats;
+    if (drawList_ == nullptr) {
+        return stats;
+    }
+    const char* base = static_cast<const char*>(drawList_);
+    stats.commands = *reinterpret_cast<const int*>(base + kDrawListCmdBufferSize);
+    stats.indices = *reinterpret_cast<const int*>(base + kDrawListIdxBufferSize);
+    stats.vertices = *reinterpret_cast<const int*>(base + kDrawListVtxBufferSize);
+    stats.currentIdx = *reinterpret_cast<const unsigned*>(base + kDrawListCurrentIdx);
+    stats.flags = *reinterpret_cast<const unsigned*>(base + kDrawListFlags);
+    return stats;
 }
 
 void Painter::line(float x0, float y0, float x1, float y1, ImU32 col, float thickness) {

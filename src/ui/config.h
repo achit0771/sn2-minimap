@@ -166,6 +166,16 @@ struct Config {
     // Gap between the bottom rim of the disc and the first line of the readout.
     float readoutGap = 6.0f;
 
+    // --- big map ----------------------------------------------------------
+    // The points from the wiki dump drawn over the basemap. On by default: they
+    // are what makes the map a map rather than a picture, and they are the only
+    // way to find a named place without a beacon on it.
+    bool bigMapShowPoints = true;
+    // Upper bound on the labels drawn in one frame. Beyond a few dozen the panel
+    // is a wall of text and the browser (tools/run_bake) is the right tool; this
+    // is a drawing budget, not a data limit.
+    int bigMapMaxLabels = 40;
+
     // --- colours (0xAABBGGRR, as ImGui expects) --------------------------
     uint32_t colBackground = 0xD0100A08;
     uint32_t colBorder = 0xFFB0A090;
