@@ -461,7 +461,12 @@ terrain group 1: 13 proxies, comps=1, -16.2 m at the player
       —— *底图是离线烤的调色板位图（`assets/sn2map.bin`，5 级、64 色、
       57.147 cm/px），运行时同色合并且按预算逐级放粗；见 NOTES《全屏大地图》。
       实机：`M` 出图、拖拽平移、滚轮缩放、`C` 居中。**还没做的：点击插标记、迷雾***
-- 点击地图插标记 / 改名 / 换色 / 删除
+- [x] 点击地图插标记 / 改名 / 换色 / 删除
+      —— *落盘 `markers_<saveid>.json`，每行一条（首行是 `{"v":1,"save":...}` 头），
+      见 NOTES《玩家自己的标记》。存档 id 按「最新 mtime 的 `savegame_*.sav`」探测，
+      配置键 `marksSaveId` 可钉住纠正。`tools/test_marks.py` 实机全绿：点击落点、
+      `R` 改名、`F` 换色、再点同一点是选中而非重复落点、`Esc` 只清选中不关图、
+      `Delete` 删除并回写、拖拽只平移不落点*
 - 迷雾（§4.4）
 
 ### v0.3 — 导航增强
@@ -656,15 +661,16 @@ GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、左�
 
 **明确没做的**（不是「待完善」，是「不存在」）：
 - `opacity` 只作用于底盘，不影响边框/环/网格/图标
-- 大地图上的点击插标记 / 改名 / 换色 / 删除
 - 迷雾、洞穴层 —— 一行都没有
+- 标记没有文字输入：本模组不建 ImGui 窗口，没地方打字，名字只能从 12 个预设里用 `R` 循环
 
 **已知的、可接受的不完美**：250/400 m 档圆盘最外圈（>400 m）无地形色带。
 不是采样没跑，是那里没有贴地 actor 能判决深族数值对错（§4.3），且深族在更远处本就不可验证。
 
-**验证状态**：`ctest` 七个 target 全绿（`geom` 36 项断言、`json` 45 项、`configfile` 32 项、
+**验证状态**：`ctest` 八个 target 全绿（`geom` 36 项断言、`json` 45 项、`configfile` 32 项、
 `palette` 通道/色带回绕、`mapasset` 用 C++ 读回 python 烤的 `sn2map.bin`、
-`basemap` 合成网格咬合并语义、`basemap_asset` 在**真实**栅格上验矩形数落进预算）；
+`basemap` 合成网格咬合并语义、`basemap_asset` 在**真实**栅格上验矩形数落进预算、
+`usermarks` 存档 id 绑定与增删改落盘读回）；
 `tools/mutate.py` 对 `json.cpp`/`geom.h` 做 10 个定向变异，
 **10/10 被抓到**。地形、标记层、大地图均已在实机验证。
 
@@ -759,18 +765,14 @@ GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、左�
 
 ## 附：下次开工从哪接
 
-2026-12-11 收尾时的状态：`ctest` 7/7 绿，工作区干净。当时那两个本地提交
-（`a99c670` 烤图管线、`06694ed` 大地图）**已于 2026-12-12 推送完毕**，远端 `main` 在 `8ffbdc5`。
+2026-12-12 收尾时的状态：`ctest` 8/8 绿（新增 `usermarks`），`tools/test_marks.py` 实机 PASS。
 
-按顺序是三件事，前两件都属于 v0.2 剩下的那一半：
+**v0.2 已完成**：大地图点击插标记（落盘 `markers_<saveid>.json`、`R` 改名、`F` 换色、
+`Delete` 删除、`Esc` 取消选中）。剩下的是 v0.2 的最后一项和 v0.3：
 
-1. **大地图上的点击插标记**（`M` 打开后点一下就落一个自己的点）。
-   现在 `bigMapShowPoints` 只画 wiki 的 456 个点，**玩家自己的点没有任何存储**；
-   要先定落盘格式（`markers_<saveid>.json`？）再谈改名/换色/删除。
-   命中测试是现成的：`worldToScreenImpl()` 的反函数已经在点击换地图坐标里用了。
-2. **迷雾**（§4.4）。32×32 格、`fog_<saveid>.dat` 是计划里的，但**一格 32 m 在
+1. **迷雾**（§4.4）。32×32 格、`fog_<saveid>.dat` 是计划里的，但**一格 32 m 在
    400 m 档上只有 12 px，可能太粗**（PLAN §9 悬着的问题之一），动工前先量一下。
-3. 然后才是 v0.3 的洞穴层 Z 切片。
+2. **v0.3 洞穴层 Z 切片**（`LineTraceSingleByChannel` 在本 build 不可用，见 §9）。
 
 **别忘的两条环境事实**：`python` 不在 PATH，要用
 `C:/Users/HP/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe`；

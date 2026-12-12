@@ -44,6 +44,9 @@ Subnautica 2 的地图模组：屏幕左上角一个圆盘，画出海底深度�
   配置文件可改颜色、透明度、开关
 - **大地图**（`M`）：北向上，拖拽平移、滚轮缩放、`C` 重新居中到玩家；底图来自 wiki 的
   地形图，上面叠 wiki 的地点（5 类分色）和玩家自身位置
+- **在地图上插自己的标记**：点一下落一个点，再点同一个点是选中它；`R` 换名字（12 个预设）、
+  `F` 换颜色（8 种）、`Delete` 删除、`Esc` 取消选中。按存档分开存，落盘在
+  `mods\sn2-minimap\markers_<存档id>.json`，改完立刻写
 
 标记不是靠 `GetAllActorsOfClass` 找的 —— 那条路走不通（游戏根本不实例化那些类）。
 改为遍历关卡 actor 数组按**类名**分类：`BP_Beacon_Scannable_C` 是信标，基地是一堆
@@ -73,6 +76,11 @@ NOTES.md 的《全屏大地图》。
 
 首次启动会在 `mods\sn2-minimap\` 写出 `sn2minimap.json`，内容就是全部默认值。
 改完保存即生效（热重载，不用重启）。写法见 `src/ui/config.h` 的字段注释。
+
+和大地图标记相关的三个键：`bigMapShowUserMarks`（画不画自己的标记）、
+`bigMapMarkHitPx`（点中标记的半径，像素，默认 12）、
+`marksSaveId`（钉住存档 id，空字符串 = 自动探测）。点的大小是常量（`kUserMarkDotPx = 5`），
+不跟距离缩放：这张图只有一个缩放档，而标记是一个地点，不是一个接触目标。
 
 ## 它怎么工作
 
@@ -278,6 +286,8 @@ src/
     config.h         尺寸、颜色、开关
     minimap.h/.cpp   圆盘绘制
     bigmap.h/.cpp    全屏大地图：面板、视图状态、平移缩放、wiki 点、状态栏
+    usermarks.h/.cpp 玩家自己的标记：按存档绑文件、增删改名换色、落盘读回
+    mousehook.h/.cpp 盘内吞鼠标的 WH_MOUSE_LL 钩子（也记录光标位置，见 NOTES《圆盘上的鼠标》）
     basemap.h        矩形合并（把同色相邻格并成矩形，纯函数，可单测）
     basemapgrid.h    大地图的屏幕/世界换算与按块采样（纯函数）
     geom.h           圆盘投影、裁剪、贴边钳制
@@ -349,8 +359,13 @@ python tools/push_via_api.py achit0771/sn2-minimap <commit>
   逐级放粗直到落进 12000 以内，落不进去就放弃这一帧并打一条 WARN —— **宁可空一帧，
   也不画半张**（画半张会被误读成采样 bug）。日志里 `drawlist: vtx .. idx ..` 就是
   这条预算的读数。
-- **大地图还没有插标记**。`M` 开的是地图，点一下目前只是地图上的地面，不会留下记号；
-  点标记 / 改名 / 换色 / 删除和迷雾都还在 PLAN.md §5 里。
+- **标记的名字只能从 12 个预设里挑**。本模组不建 ImGui 窗口（`GetForegroundDrawList` 上直接画），
+  没有地方打字，所以 `R` 是在预设名之间循环而不是改名输入。文件里存的是下标，
+  预设表只能追加不能重排。
+- **标记按存档分开存，存档 id 是猜的**。「`Saved/SaveGames` 下 mtime 最新的 `savegame_*.sav`」
+  取文件名，PDB 里没有能直接读存档 GUID 的符号。猜错是静默的 —— 写进别的存档的标记，
+  在重载之前和写对的完全一样 —— 所以状态条右侧一直显示 `save <id>`。认错了就改配置里的
+  `marksSaveId`，钉住之后不再重探。
 - **底图依赖 `cabinet.dll`**。MSZIP 只有 Windows 自己的压缩 API 能解（`zlib` 不行，
   见 NOTES.md），所以 DLL 多了一个系统库依赖 —— 它在每个 Windows 上都有，但这也
   意味着底图格式换不得。

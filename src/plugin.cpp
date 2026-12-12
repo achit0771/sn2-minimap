@@ -39,6 +39,7 @@
 #include "ui/minimap.h"
 #include "ui/mousehook.h"
 #include "ui/settings.h"
+#include "ui/usermarks.h"
 #include "util/log.h"
 #include "util/symbols.h"
 
@@ -58,6 +59,12 @@ Painter g_painter;
 GameReader g_reader;
 MarkerScanner g_markers;
 TerrainSampler g_terrain;
+
+// The marks belong to a save, and the save can change without the game
+// restarting, so the store re-checks which one is loaded. The check walks a
+// directory, which is far too expensive for a frame; it rate-limits itself
+// internally and is therefore called once per world tick rather than per frame.
+UserMarkStore& g_userMarks = userMarks();
 
 std::atomic<bool> g_active{false};
 std::atomic<uint64_t> g_tickCount{0};
@@ -177,6 +184,10 @@ void worldTickCallback(void* world, int tickType, float deltaSeconds, void* user
     // graph, and this is the game thread. It rate-limits itself internally;
     // calling it every tick is how the interval gets measured honestly instead
     // of being tied to the render rate.
+    // Before the player check: the save can be swapped while no pawn exists yet
+    // (loading screen), and that is exactly when the marks need to change files.
+    g_userMarks.tick();
+
     const PlayerState& player = g_reader.player();
     if (player.valid) {
         // The position goes in because every distance is measured from it; the
@@ -244,6 +255,11 @@ void drawCallback(void* drawList, void* io, void* user) {
     if (bigMapIsOpen()) {
         if (pointer != nullptr) {
             bigMapTick(*pointer, g_reader.player());
+            // After bigMapTick, so a press that became a pan is already known to
+            // be a pan and the click path sees nothing. Before bigMapDraw, so the
+            // frame that draws the new mark is the frame that created it.
+            bigMapConsumeClick(g_painter, g_reader.player());
+            bigMapMarkKeys();
         }
         bigMapDraw(g_painter, g_reader.player(), settings());
 
@@ -407,6 +423,11 @@ bool start(const Sn2Api* api) {
                    mapAsset().mipCount(), mapAsset().paletteCount(),
                    mapAsset().points().size());
     }
+
+    // The marks are per save and are the only state this mod owns, so the bind is
+    // logged with the file it picked: a wrong save id is invisible until someone
+    // notices their marks are gone, and the log line is the only way to see it.
+    g_userMarks.init(settings().marksSaveId);
 
     if (!registerWorldTick(api)) {
         return false;

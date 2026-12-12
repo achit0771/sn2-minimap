@@ -35,7 +35,7 @@ add_library(sn2minimap SHARED
     src/render/mapasset.cpp
     src/ui/bigmap.cpp
     src/ui/minimap.cpp
-    src/ui/settings.cpp
+    src/ui/settings.cpp src/ui/usermarks.cpp
     src/ui/input.cpp
     src/ui/mousehook.cpp
     src/ui/gamewindow.cpp
@@ -150,3 +150,17 @@ find_program(SN2MM_PYTHON
 add_test(NAME configfile COMMAND ${SN2MM_PYTHON}
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_configfile_test.py $<TARGET_FILE:test_configfile>
 )
+
+# --- user mark test --------------------------------------------------------
+# The mark file is the only state this mod writes. Its failure modes are all
+# silent - a mark that drifts, a crash that eats the whole list, an index read
+# out of bounds - so the properties are checked here rather than discovered in a
+# save. Runs in a scratch directory, so it needs neither the game nor a save.
+add_executable(test_usermarks tools/test_usermarks.cpp
+    src/ui/usermarks.cpp
+    src/util/log.cpp
+)
+target_include_directories(test_usermarks PRIVATE src sdk/include)
+target_compile_definitions(test_usermarks PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+target_link_options(test_usermarks PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME usermarks COMMAND test_usermarks)

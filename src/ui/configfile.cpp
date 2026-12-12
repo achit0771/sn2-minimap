@@ -80,6 +80,23 @@ void takeBool(const JsonObject& obj, const char* key, bool* out) {
     }
 }
 
+void takeInt(const JsonObject& obj, const char* key, int lo, int hi, int* out) {
+    const JsonValue* v = obj.find(key);
+    if (v == nullptr || v->type != JsonType::Number) return;
+    const int value = static_cast<int>(v->number);
+    *out = (value < lo) ? lo : (value > hi ? hi : value);
+}
+
+// A string field into a fixed buffer. Only used for the save id, which is a
+// file name: anything that is not a String is ignored so a stray number cannot
+// become a save name.
+void takeString(const JsonObject& obj, const char* key, char* out, int capacity) {
+    if (out == nullptr || capacity <= 0) return;
+    const JsonValue* v = obj.find(key);
+    if (v == nullptr || v->type != JsonType::String) return;
+    std::snprintf(out, static_cast<std::size_t>(capacity), "%s", v->text);
+}
+
 void takeColour(const JsonObject& obj, const char* key, uint32_t* out) {
     const JsonValue* v = obj.find(key);
     if (v == nullptr || v->type != JsonType::String) return;
@@ -116,6 +133,8 @@ const char* const kKnownKeys[] = {
     "terrainBandMetres", "colBackground", "colBorder",
     "colGrid",     "colRing",       "colPlayer",    "colNorth",     "colText",
     "colBeacon",   "colVehicle",    "colBase",      "colMarkerText",
+    "bigMapShowPoints", "bigMapMaxLabels", "bigMapShowUserMarks", "bigMapMarkHitPx",
+    "marksSaveId",
 };
 
 void warnUnknownKeys(const JsonObject& obj) {
@@ -189,6 +208,16 @@ void applyDocument(const JsonObject& obj, Config* cfg, bool isReload) {
     takeColour(obj, "colBase", &cfg->colBase);
     takeColour(obj, "colMarkerText", &cfg->colMarkerText);
 
+    // The big map's own keys. They were missing from this function until user
+    // marks needed them, so the two that shipped in v0.4.0 (bigMapShowPoints and
+    // bigMapMaxLabels) were writable in the file and silently ignored on read -
+    // a key in kKnownKeys is only "known" in the sense of not being warned about.
+    takeBool(obj, "bigMapShowPoints", &cfg->bigMapShowPoints);
+    takeInt(obj, "bigMapMaxLabels", 0, 400, &cfg->bigMapMaxLabels);
+    takeBool(obj, "bigMapShowUserMarks", &cfg->bigMapShowUserMarks);
+    takeFloat(obj, "bigMapMarkHitPx", 4.0f, 40.0f, &cfg->bigMapMarkHitPx);
+    takeString(obj, "marksSaveId", cfg->marksSaveId, Config::kMarksSaveIdChars);
+
     // Cross-field repair. Each clamp above keeps a value inside its own sane
     // range, but two individually-valid values can still contradict each other
     // (a min dot bigger than the max), and the drawing code assumes min <= max.
@@ -220,8 +249,27 @@ void appendColour(std::string* s, const char* key, uint32_t value) {
     appendKey(s, key, hex);
 }
 
+void appendInt(std::string* s, const char* key, int value) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%d", value);
+    appendKey(s, key, buf);
+}
+
 void appendFlag(std::string* s, const char* key, bool value) {
     appendKey(s, key, value ? "true" : "false");
+}
+
+// A quoted string. The save id is a file stem, so it never contains a quote or a
+// backslash; escaping is still done because a hand-edited value might, and a
+// broken template is worse than a rejected one.
+void appendString(std::string* s, const char* key, const char* value) {
+    std::string quoted = "\"";
+    for (const char* c = value; c != nullptr && *c != '\0'; ++c) {
+        if (*c == '"' || *c == '\\') quoted += '\\';
+        quoted += *c;
+    }
+    quoted += '"';
+    appendKey(s, key, quoted.c_str());
 }
 
 void writeTemplate(const Config& c) {
@@ -282,6 +330,18 @@ void writeTemplate(const Config& c) {
     appendFloat(&s, "terrainOpacity", c.terrainOpacity);
     s += "  // Depth bands in metres: the step at which the shading changes colour.\n";
     appendFloat(&s, "terrainBandMetres", c.terrainBandMetres);
+
+    s += "\n  // Fullscreen map (M).\n";
+    appendFlag(&s, "bigMapShowPoints", c.bigMapShowPoints);
+    s += "  // Upper bound on the wiki labels drawn at once.\n";
+    appendInt(&s, "bigMapMaxLabels", c.bigMapMaxLabels);
+    s += "  // Your own marks, dropped by clicking the map.\n";
+    appendFlag(&s, "bigMapShowUserMarks", c.bigMapShowUserMarks);
+    s += "  // Pixels a click may miss a mark by and still edit it.\n";
+    appendFloat(&s, "bigMapMarkHitPx", c.bigMapMarkHitPx);
+    s += "  // Which save the marks belong to; empty means the newest savegame_*.sav.\n";
+    s += "  // Pin it here if the marks end up under the wrong save.\n";
+    appendString(&s, "marksSaveId", c.marksSaveId);
 
     s += "\n  // Colours.\n";
     appendColour(&s, "colBackground", c.colBackground);

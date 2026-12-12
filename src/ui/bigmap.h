@@ -39,6 +39,24 @@ struct BigMapState {
     // True while the view is following the player. Any pan clears it; pressing
     // the "centre" key sets it again.
     bool followPlayer = true;
+    // Where the button went down, in client pixels. A press is a pan until it
+    // moves; this is what makes "the press did not move, so it was a click" a
+    // measurement rather than a guess. Written by bigMapTick, read by the click
+    // path afterwards, because bigMapTick has already cleared `dragging` by the
+    // time the release is seen.
+    float pressX = 0.0f;
+    float pressY = 0.0f;
+    // Set by bigMapTick on the frame a press is released without having moved,
+    // and cleared by the click path. It lives in the state rather than being
+    // returned because bigMapTick has no return value and adding one would make
+    // every caller that ignores it a silent bug.
+    bool clickPending = false;
+    float clickX = 0.0f;
+    float clickY = 0.0f;
+    // The selected mark, as an index into UserMarkStore, or -1. Held here rather
+    // than in the store: a selection is a view state, it does not belong in a
+    // file, and it has to survive the store reloading when the save changes.
+    int selected = -1;
     // The panel as drawn last frame, in client pixels. Kept here so the
     // click and pan paths can convert between spaces without being handed a
     // Painter - they run in the input code, which has no business knowing how to
@@ -76,5 +94,34 @@ bool bigMapPanelRect(const Painter& painter, float* outX0, float* outY0, float* 
 // them drifting from the other.
 void bigMapScreenToWorld(double screenX, double screenY, double* outX, double* outY);
 void bigMapWorldToScreen(double xCm, double yCm, float* outX, float* outY);
+
+// Where the view is centred right now, in world centimetres. The click path needs
+// it to convert a screen point: it must not call bigMapScreenToWorld before the
+// frame that resolves a following centre, or a click lands where the player was
+// last frame.
+void bigMapCentre(double* outX, double* outY);
+
+// Runs the click that bigMapTick decided was a click, if there was one. This is
+// the call the render path makes after bigMapTick and before bigMapDraw, so the
+// frame that shows the new mark is the frame that created it.
+bool bigMapConsumeClick(Painter& painter, const PlayerState& player);
+
+// Handles a left click that landed on the panel and did not turn into a pan.
+// Picks the mark under the cursor when there is one within the configured hit
+// radius, and otherwise drops a new mark there. Returns the index that ended up
+// selected, or -1.
+//
+// Takes the same Painter the frame was drawn with, because the hit radius is in
+// screen pixels and the conversion needs the panel.
+int bigMapClick(Painter& painter, const PlayerState& player, float screenX, float screenY);
+
+// The marks' own keys while a mark is selected:
+//
+//   R  next label      F  next colour      Delete  remove it      Esc  deselect
+//
+// Called from the input path once per frame while the map is open, after
+// bigMapTick. Returns true when it consumed a key, which is how the caller knows
+// not to act on it as well.
+bool bigMapMarkKeys();
 
 }  // namespace sn2mm

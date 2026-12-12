@@ -176,6 +176,28 @@ struct Config {
     // is a drawing budget, not a data limit.
     int bigMapMaxLabels = 40;
 
+    // The player's own marks (ui/usermarks.h), drawn over the wiki points. On by
+    // default: they are the only thing on this map the player put there, and a
+    // map whose own pins can vanish without explanation is worse than no pins.
+    bool bigMapShowUserMarks = true;
+
+    // How close, in screen pixels, a click has to land to pick an existing mark
+    // instead of dropping a new one. Sized to the mark's drawn radius plus a few
+    // pixels of slop: too small and marks are impossible to hit at wide zoom, too
+    // large and every click near one edits it instead of adding beside it.
+    float bigMapMarkHitPx = 12.0f;
+
+    // Which save the marks belong to. Empty means "work it out": usermarks.cpp
+    // picks the most recently written savegame_*.sav. Set it to pin the marks to
+    // one save by hand, which is the only way out of a wrong guess - the file name
+    // is the only save identity the game leaves on disk.
+    //
+    // A plain char array rather than std::string: Config is copied by value in the
+    // reload path and written field by field in the template, and a std::string
+    // would drag an allocation into both for no benefit at this length.
+    static constexpr int kMarksSaveIdChars = 48;
+    char marksSaveId[kMarksSaveIdChars] = {0};
+
     // --- colours (0xAABBGGRR, as ImGui expects) --------------------------
     uint32_t colBackground = 0xD0100A08;
     uint32_t colBorder = 0xFFB0A090;

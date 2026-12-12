@@ -13,6 +13,11 @@
 // Everything is north-up. The disc rotates because it answers "what is around
 // me"; a reference map that rotated would be unreadable, and every map in the
 // genre agrees.
+//
+// The player's own marks (ui/usermarks.h) are drawn between the wiki dots and the
+// player: they are the only thing on this map that can be edited, so they sit on
+// top of what cannot. A selected mark gets a ring around it, and the bottom strip
+// gains a line of editing keys.
 #include "ui/bigmap.h"
 
 #include <algorithm>
@@ -24,6 +29,8 @@
 #include "render/mapasset.h"
 #include "ui/basemap.h"
 #include "ui/basemapgrid.h"
+#include "ui/settings.h"
+#include "ui/usermarks.h"
 #include "util/log.h"
 
 namespace sn2mm {
@@ -81,6 +88,16 @@ constexpr double kZoomStep = 1.2;
 // panel is showing kilometres and every label would collide with the next; below
 // it there is room for names.
 constexpr double kLabelMetresPerPixel = 0.9;
+
+// How far the cursor may travel between press and release and still count as a
+// click. The same number the pan uses to decide a drag has started, so the two
+// tests cannot disagree about a single gesture: anything under this is a click,
+// anything over it is a pan, and no press can be both.
+constexpr float kClickSlopPx = 2.0f;
+
+// The user mark's dot. Fixed, unlike the disc's markers, which scale with
+// distance: this map has a single zoom and a mark is a place, not a contact.
+constexpr float kUserMarkDotPx = 5.0f;
 
 struct Panel {
     float x0;
@@ -352,6 +369,54 @@ void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centr
     }
 }
 
+// The player's own marks: a filled dot in the mark's own colour, a dark outline so
+// it reads against the basemap's own colours, and a name when the view is close
+// enough. The selected one is ringed rather than tinted - a tint would be
+// indistinguishable from picking a different colour, which is a thing this map
+// actually lets you do.
+void drawUserMarks(Painter& p, const Panel& panel, double centreX, double centreY,
+                   double metresPerPixel, const Config& cfg) {
+    if (!cfg.bigMapShowUserMarks) {
+        return;
+    }
+    const UserMarkStore& store = userMarks();
+    if (store.count() <= 0) {
+        return;
+    }
+
+    const bool label = metresPerPixel <= kLabelMetresPerPixel;
+    const float size = p.baseTextSize();
+
+    for (int i = 0; i < store.count(); ++i) {
+        const UserMark& mark = store.at(i);
+        float sx = 0.0f;
+        float sy = 0.0f;
+        worldToScreenImpl(mark.xCm, mark.yCm, centreX, centreY, metresPerPixel, panel, &sx, &sy);
+        // Marks outside the panel are skipped rather than clamped: a clamped dot
+        // would claim there is something at the edge, and the edge is not where
+        // the mark is.
+        if (sx < panel.x0 || sx > panel.x1 || sy < panel.y0 || sy > panel.y1) {
+            continue;
+        }
+        const uint32_t colour = kUserMarkColour[mark.colour < kUserMarkColourCount
+                                                   ? mark.colour
+                                                   : (kUserMarkColourCount - 1)];
+        p.circleFilled(sx, sy, kUserMarkDotPx, colour);
+        p.circle(sx, sy, kUserMarkDotPx, 0xFF101010u, 1.5f);
+
+        if (i == g_state.selected) {
+            p.circle(sx, sy, kUserMarkDotPx + 4.0f, 0xFFFFFFFFu, 2.0f);
+        }
+
+        if (label) {
+            const char* name = kUserMarkLabel[mark.label < kUserMarkLabelCount
+                                                  ? mark.label
+                                                  : (kUserMarkLabelCount - 1)];
+            p.textSized(sx + kUserMarkDotPx + 3.0f, sy - size * 0.5f, colour, name, size);
+        }
+    }
+}
+
 void drawPlayer(Painter& p, const Panel& panel, const PlayerState& player, double centreX,
                 double centreY, double metresPerPixel, const Config& cfg) {
     if (!player.valid) {
@@ -387,26 +452,53 @@ void drawPlayer(Painter& p, const Panel& panel, const PlayerState& player, doubl
 
 void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, double centreX,
                 double centreY, double metresPerPixel, const Config& cfg) {
-    char line[192];
-    const double spanM = (panel.x1 - panel.x0) * metresPerPixel;
-    std::snprintf(line, sizeof(line),
-                  "M  close      wheel  zoom      drag  pan      C  centre on me      "
-                  "%.0f m across",
-                  spanM);
     const float size = p.baseTextSize() * 1.1f;
+    const UserMarkStore& store = userMarks();
+    const bool haveSelection = g_state.selected >= 0 && g_state.selected < store.count();
+
+    // Two lines when a mark is selected, one otherwise: the view keys are always
+    // worth showing, the editing keys only while there is something to edit.
+    const float lineHeight = size + 4.0f;
+    const float strip = haveSelection ? (lineHeight * 2.0f + 12.0f) : (lineHeight + 12.0f);
 
     // A strip along the bottom inside the frame, so it never covers the map's
     // own content at the top where the interesting coast usually is.
-    const float strip = size + 12.0f;
     p.rectFilled(panel.x0, panel.y1 - strip, panel.x1, panel.y1, 0xC0100A08u);
+
+    char line[224];
+    const double spanM = (panel.x1 - panel.x0) * metresPerPixel;
+    std::snprintf(line, sizeof(line),
+                  "M  close     wheel  zoom     drag  pan     C  centre on me     click  drop a mark"
+                  "     %.0f m across",
+                  spanM);
     p.textSized(panel.x0 + 12.0f, panel.y1 - strip + 6.0f, cfg.colText, line, size);
 
     if (player.valid) {
-        char where[96];
-        std::snprintf(where, sizeof(where), "X %.0f  Y %.0f   %s", centreX / 100.0, centreY / 100.0,
-                      g_state.followPlayer ? "following" : "panned");
+        // The save name is on this line because it is the one fact about the marks
+        // that cannot be seen on the map: a mark written to the wrong save looks
+        // exactly like a mark that saved correctly until the save is reloaded.
+        char where[160];
+        std::snprintf(where, sizeof(where), "X %.0f  Y %.0f   %s   save %s", centreX / 100.0,
+                      centreY / 100.0, g_state.followPlayer ? "following" : "panned",
+                      store.saveId());
         const float w = p.textWidth(where) * (size / p.baseTextSize());
         p.textSized(panel.x1 - 12.0f - w, panel.y1 - strip + 6.0f, cfg.colText, where, size);
+    }
+
+    if (haveSelection) {
+        const UserMark& mark = store.at(g_state.selected);
+        const int labelIndex = mark.label < kUserMarkLabelCount ? mark.label : (kUserMarkLabelCount - 1);
+        const int colourIndex =
+            mark.colour < kUserMarkColourCount ? mark.colour : (kUserMarkColourCount - 1);
+        char hex[16];
+        formatColourHex(kUserMarkColour[colourIndex], hex, static_cast<int>(sizeof(hex)));
+        char edit[224];
+        std::snprintf(edit, sizeof(edit),
+                      "#%d  %s  %s     R  rename     F  recolour     Delete  remove     Esc  done"
+                      "     %d mark%s",
+                      g_state.selected, kUserMarkLabel[labelIndex], hex, store.count(),
+                      store.count() == 1 ? "" : "s");
+        p.textSized(panel.x0 + 12.0f, panel.y1 - strip + lineHeight + 6.0f, cfg.colText, edit, size);
     }
 }
 
@@ -425,6 +517,10 @@ void bigMapToggle() {
         g_state.followPlayer = true;
         g_state.dragging = false;
         g_state.pressedCount = 0;
+        // A selection does not survive the map closing: it is a transient editing
+        // target, and reopening the map to a mark still ringed with its key hints
+        // would suggest a mode the player never entered.
+        g_state.selected = -1;
         if (g_state.metresPerPixel <= 0.0) {
             g_state.metresPerPixel = 1.0;
         }
@@ -462,6 +558,10 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
         g_state.dragging = true;
         g_state.dragStartX = pointer.x;
         g_state.dragStartY = pointer.y;
+        // The press point is kept separately from the pan's own start because the
+        // click path needs it after this function has already forgotten the drag.
+        g_state.pressX = pointer.x;
+        g_state.pressY = pointer.y;
         resolveCentre(player, &g_state.dragStartCentreX, &g_state.dragStartCentreY);
     }
     if (pointer.down[0] && g_state.dragging) {
@@ -473,8 +573,8 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
             g_state.dragStartCentreX - (static_cast<double>(pointer.x) - g_state.dragStartX) * cmPerPx;
         g_state.centreY =
             g_state.dragStartCentreY + (static_cast<double>(pointer.y) - g_state.dragStartY) * cmPerPx;
-        if (std::fabs(pointer.x - g_state.dragStartX) > 2.0f ||
-            std::fabs(pointer.y - g_state.dragStartY) > 2.0f) {
+        if (std::fabs(pointer.x - g_state.dragStartX) > kClickSlopPx ||
+            std::fabs(pointer.y - g_state.dragStartY) > kClickSlopPx) {
             // Only a drag that actually moved stops the follow. A click that
             // jitters by a pixel is still a click.
             g_state.followPlayer = false;
@@ -482,6 +582,18 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
         clampToMap();
     }
     if (!pointer.down[0]) {
+        if (g_state.dragging) {
+            // Released. Whether that was a click or a pan is decided by how far
+            // the cursor travelled, which is the same test the pan above uses to
+            // stop following - so one gesture cannot be read as both.
+            const float movedX = std::fabs(pointer.x - g_state.pressX);
+            const float movedY = std::fabs(pointer.y - g_state.pressY);
+            if (movedX <= kClickSlopPx && movedY <= kClickSlopPx) {
+                g_state.clickPending = true;
+                g_state.clickX = pointer.x;
+                g_state.clickY = pointer.y;
+            }
+        }
         g_state.dragging = false;
     }
 }
@@ -507,6 +619,7 @@ void bigMapDraw(Painter& painter, const PlayerState& player, const Config& cfg) 
 
     drawBasemap(painter, panel, centreX, centreY, g_state.metresPerPixel);
     drawWikiPoints(painter, panel, centreX, centreY, g_state.metresPerPixel, cfg);
+    drawUserMarks(painter, panel, centreX, centreY, g_state.metresPerPixel, cfg);
     drawPlayer(painter, panel, player, centreX, centreY, g_state.metresPerPixel, cfg);
 
     painter.rect(panel.x0, panel.y0, panel.x1, panel.y1, cfg.colBorder, 2.0f);
@@ -538,6 +651,146 @@ void bigMapWorldToScreen(double xCm, double yCm, float* outX, float* outY) {
     const Panel panel = panelFromState();
     worldToScreenImpl(xCm, yCm, g_state.centreX, g_state.centreY, g_state.metresPerPixel, panel,
                       outX, outY);
+}
+
+void bigMapCentre(double* outX, double* outY) {
+    if (outX != nullptr) *outX = g_state.centreX;
+    if (outY != nullptr) *outY = g_state.centreY;
+}
+
+// Edge-triggered press, the same contract as settings.cpp's own copy:
+// GetAsyncKeyState's low bit means "pressed since the last call". Duplicated
+// rather than shared because the two files poll different key sets and sharing it
+// would mean a new header for four lines.
+bool markKeyPressed(int vk) {
+    return (GetAsyncKeyState(vk) & 0x0001) != 0;
+}
+
+// The nearest mark within the configured radius of a screen point, or -1.
+//
+// The radius is in pixels, not metres: a mark is picked by putting the cursor on
+// it, and how many metres that is depends on the zoom. Comparing in screen space
+// is also the only version that stays correct if the panel is resized.
+int pickMark(const Panel& panel, float screenX, float screenY, double metresPerPixel,
+             float hitPx) {
+    const UserMarkStore& store = userMarks();
+    if (store.count() <= 0) {
+        return -1;
+    }
+    float bestDistance = hitPx * hitPx;
+    int best = -1;
+    for (int i = 0; i < store.count(); ++i) {
+        const UserMark& mark = store.at(i);
+        float sx = 0.0f;
+        float sy = 0.0f;
+        worldToScreenImpl(mark.xCm, mark.yCm, g_state.centreX, g_state.centreY, metresPerPixel,
+                          panel, &sx, &sy);
+        const float dx = sx - screenX;
+        const float dy = sy - screenY;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 <= bestDistance) {
+            bestDistance = d2;
+            best = i;
+        }
+    }
+    return best;
+}
+
+int bigMapClick(Painter& painter, const PlayerState& player, float screenX, float screenY) {
+    (void)player;
+    if (!g_state.open || !painter.ready()) {
+        return -1;
+    }
+    // panelFor(), not panelFromState(): this runs before bigMapDraw on the frame
+    // the window is resized, and the state's copy is last frame's.
+    const Panel panel = panelFor(painter);
+    if (screenX < panel.x0 || screenX > panel.x1 || screenY < panel.y0 ||
+        screenY > panel.y1) {
+        return -1;
+    }
+
+    const Config& cfg = settings();
+    const int picked =
+        pickMark(panel, screenX, screenY, g_state.metresPerPixel, cfg.bigMapMarkHitPx);
+    if (picked >= 0) {
+        g_state.selected = picked;
+        SN2MM_INFO("marks: selected #%d", picked);
+        return picked;
+    }
+
+    // Nothing under the cursor, so the click drops a new mark. The depth is taken
+    // from the player rather than the terrain: this map has no elevation, and a
+    // mark that stored a made-up Z would put a wrong number in the file forever.
+    double xCm = 0.0;
+    double yCm = 0.0;
+    screenToWorldImpl(screenX, screenY, g_state.centreX, g_state.centreY,
+                      g_state.metresPerPixel, panel, &xCm, &yCm);
+    const double zCm = player.valid ? player.location.Z : 0.0;
+    const int added = userMarks().add(xCm, yCm, zCm);
+    g_state.selected = added;
+    return added;
+}
+
+bool bigMapConsumeClick(Painter& painter, const PlayerState& player) {
+    if (!g_state.clickPending) {
+        return false;
+    }
+    const float x = g_state.clickX;
+    const float y = g_state.clickY;
+    g_state.clickPending = false;
+    bigMapClick(painter, player, x, y);
+    return true;
+}
+
+bool bigMapMarkKeys() {
+    if (!g_state.open) {
+        return false;
+    }
+    // Escape and Delete are checked even with no selection so they can be
+    // swallowed rather than leaking to the game, which binds both.
+    const bool haveSelection =
+        g_state.selected >= 0 && g_state.selected < userMarks().count();
+
+    if (markKeyPressed(VK_ESCAPE)) {
+        // Escape only ever drops the selection. It deliberately does not close the
+        // map: M is the key that opened it, and a second binding for the same
+        // action makes "which one did I press" a guess. This is also why it is
+        // swallowed here - the game binds Escape to its own pause menu, and a
+        // keypress spent clearing a mark should not also open that.
+        if (haveSelection) {
+            g_state.selected = -1;
+            SN2MM_INFO("marks: selection cleared");
+        }
+        return true;
+    }
+    if (!haveSelection) {
+        return false;
+    }
+
+    if (markKeyPressed('R')) {
+        const UserMark& mark = userMarks().at(g_state.selected);
+        const int next = (mark.label + 1) % kUserMarkLabelCount;
+        userMarks().setLabel(g_state.selected, next);
+        SN2MM_INFO("marks: #%d is now \"%s\"", g_state.selected, kUserMarkLabel[next]);
+        return true;
+    }
+    if (markKeyPressed('F')) {
+        const UserMark& mark = userMarks().at(g_state.selected);
+        const int next = (mark.colour + 1) % kUserMarkColourCount;
+        userMarks().setColour(g_state.selected, next);
+        SN2MM_INFO("marks: #%d colour -> index %d", g_state.selected, next);
+        return true;
+    }
+    if (markKeyPressed(VK_DELETE)) {
+        const int removed = g_state.selected;
+        userMarks().remove(removed);
+        // Everything after the hole shifts down by one, so the selection would
+        // point at the wrong mark; dropping it is the only honest option.
+        g_state.selected = -1;
+        SN2MM_INFO("marks: #%d removed", removed);
+        return true;
+    }
+    return false;
 }
 
 }  // namespace sn2mm
