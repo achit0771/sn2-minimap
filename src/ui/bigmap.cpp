@@ -29,6 +29,7 @@
 #include "render/mapasset.h"
 #include "ui/basemap.h"
 #include "ui/basemapgrid.h"
+#include "ui/mapprojection.h"
 #include "ui/settings.h"
 #include "ui/usermarks.h"
 #include "util/log.h"
@@ -142,26 +143,19 @@ void clampToMap() {
 
 double mipScaleFor(double metresPerPixel) { return metresPerPixel; }
 
-// World -> screen. North is up, so +Y goes up the screen and screen Y increases
-// downward: the Y term is negated. The X term is not mirrored - the wiki's square
-// and the game's world share the handedness, which _probe_affine.py checks by
-// fitting markers well away from the centre (a mirror is invisible near it).
+// World <-> screen. The signs live in ui/mapprojection.h, together with why they
+// are what they are; these two only add the panel's centre.
 void worldToScreenImpl(double xCm, double yCm, double centreX, double centreY,
                        double metresPerPixel, const Panel& panel, float* outX, float* outY) {
-    const double pxPerCm = 1.0 / (metresPerPixel * 100.0);
-    const double cx = (panel.x0 + panel.x1) * 0.5;
-    const double cy = (panel.y0 + panel.y1) * 0.5;
-    *outX = static_cast<float>(cx + (xCm - centreX) * pxPerCm);
-    *outY = static_cast<float>(cy - (yCm - centreY) * pxPerCm);
+    mapWorldToScreen(xCm, yCm, centreX, centreY, 1.0 / (metresPerPixel * 100.0),
+                     (panel.x0 + panel.x1) * 0.5, (panel.y0 + panel.y1) * 0.5, outX, outY);
 }
 
 void screenToWorldImpl(float screenX, float screenY, double centreX, double centreY,
                        double metresPerPixel, const Panel& panel, double* outX, double* outY) {
-    const double cmPerPx = metresPerPixel * 100.0;
-    const double cx = (panel.x0 + panel.x1) * 0.5;
-    const double cy = (panel.y0 + panel.y1) * 0.5;
-    *outX = centreX + (static_cast<double>(screenX) - cx) * cmPerPx;
-    *outY = centreY - (static_cast<double>(screenY) - cy) * cmPerPx;
+    mapScreenToWorld(static_cast<double>(screenX), static_cast<double>(screenY), centreX, centreY,
+                     metresPerPixel * 100.0, (panel.x0 + panel.x1) * 0.5,
+                     (panel.y0 + panel.y1) * 0.5, outX, outY);
 }
 
 // The basemap: sample the panel into a block grid, then cover it with merged
@@ -435,17 +429,21 @@ void drawPlayer(Painter& p, const Panel& panel, const PlayerState& player, doubl
         p.circle(sx, sy, 6.0f, cfg.colPlayer, 2.0f);
         return;
     }
-    // Same arrow as the disc, in map orientation: the heading is a world angle,
-    // and north-up means the arrow points where the player points. The arrow's
-    // local +Y is screen -Y, so a heading of -pi/2 (north) has to come out
-    // pointing up.
+    // Same arrow as the disc, in map orientation: the heading is a world angle and
+    // the map is north-up, so the arrow points where the player points.
+    //
+    // The arrow is built in world axes and then squashed through the same sign
+    // the projection uses, rather than written as screen offsets by hand. That is
+    // not stylistic: the hand-written version is what kept the arrow pointing
+    // south after the projection was fixed, because its "- sin" was the same
+    // assumption as the old "- (yCm - centreY)".
     const double h = player.heading;
     const float tipX = static_cast<float>(sx + std::cos(h) * 10.0);
-    const float tipY = static_cast<float>(sy - std::sin(h) * 10.0);
+    const float tipY = static_cast<float>(sy + std::sin(h) * 10.0);
     const float leftX = static_cast<float>(sx + std::cos(h + 2.5) * 7.0);
-    const float leftY = static_cast<float>(sy - std::sin(h + 2.5) * 7.0);
+    const float leftY = static_cast<float>(sy + std::sin(h + 2.5) * 7.0);
     const float rightX = static_cast<float>(sx + std::cos(h - 2.5) * 7.0);
-    const float rightY = static_cast<float>(sy - std::sin(h - 2.5) * 7.0);
+    const float rightY = static_cast<float>(sy + std::sin(h - 2.5) * 7.0);
     p.triangleFilled(tipX, tipY, leftX, leftY, rightX, rightY, cfg.colPlayer);
     p.circle(sx, sy, 2.0f, 0xFF000000u);
 }
@@ -504,6 +502,10 @@ void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, doubl
 
 }  // namespace
 
+// Defined with the rest of the key polling, below: it clears the latched
+// press bits that accumulated while the map was closed.
+void drainMarkKeys();
+
 BigMapState& bigMap() { return g_state; }
 
 bool bigMapIsOpen() { return g_state.open; }
@@ -524,6 +526,10 @@ void bigMapToggle() {
         if (g_state.metresPerPixel <= 0.0) {
             g_state.metresPerPixel = 1.0;
         }
+        // Nothing pressed while the map was closed may act on it now (see
+        // drainMarkKeys). Done here, on the opening edge, so the very first frame
+        // that polls the mark keys sees only presses made since the map came up.
+        drainMarkKeys();
         SN2MM_INFO("big map opened at %.3f m/px", g_state.metresPerPixel);
     } else {
         g_state.dragging = false;
@@ -571,8 +577,11 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
         const double cmPerPx = g_state.metresPerPixel * 100.0;
         g_state.centreX =
             g_state.dragStartCentreX - (static_cast<double>(pointer.x) - g_state.dragStartX) * cmPerPx;
+        // Minus, not plus: screen Y grows with world Y now (north is -Y, see
+        // ui/mapprojection.h), so moving the cursor down has to pull the view
+        // centre toward -Y to make the map follow the cursor.
         g_state.centreY =
-            g_state.dragStartCentreY + (static_cast<double>(pointer.y) - g_state.dragStartY) * cmPerPx;
+            g_state.dragStartCentreY - (static_cast<double>(pointer.y) - g_state.dragStartY) * cmPerPx;
         if (std::fabs(pointer.x - g_state.dragStartX) > kClickSlopPx ||
             std::fabs(pointer.y - g_state.dragStartY) > kClickSlopPx) {
             // Only a drag that actually moved stops the follow. A click that
@@ -664,6 +673,21 @@ void bigMapCentre(double* outX, double* outY) {
 // would mean a new header for four lines.
 bool markKeyPressed(int vk) {
     return (GetAsyncKeyState(vk) & 0x0001) != 0;
+}
+
+// The mark keys are only polled while the map is open, so every press made while
+// it was closed stays latched in the low bit until the next poll. The first frame
+// after opening would then act on all of them at once: a Delete pressed minutes
+// ago would erase the mark the same frame's click just created. Draining the bits
+// on open is what makes "closed" mean "not listening" rather than "queueing".
+//
+// R and F are checked without their key-up state because a latched bit survives
+// any number of releases; the poll is the only thing that clears it.
+void drainMarkKeys() {
+    static const int kKeys[] = {VK_ESCAPE, VK_DELETE, 'R', 'F'};
+    for (int vk : kKeys) {
+        GetAsyncKeyState(vk);
+    }
 }
 
 // The nearest mark within the configured radius of a screen point, or -1.

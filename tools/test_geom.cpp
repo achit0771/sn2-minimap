@@ -10,9 +10,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include "ui/config.h"
 #include "ui/geom.h"
+#include "ui/mapprojection.h"
 
 namespace {
 
@@ -357,6 +359,79 @@ int main() {
         if (sn2mm::insideDisc(5.0, 5.0, 0.0)) {
             std::printf("FAIL %-46s zero radius accepted\n", "insideDisc zero radius");
             ++g_failures;
+        }
+    }
+
+    // The fullscreen map's projection. This is the block that did not exist when
+    // the map shipped mirrored: eight tests passed while walking north moved the
+    // player's dot *down*, because the sampler, the markers and the arrow all
+    // shared the one wrong sign and so flipped together. Nothing contradicted
+    // anything. The only way to catch that is to pin the sign against the
+    // measured world, which is what these do: north is -Y, so north has to be up.
+    {
+        constexpr double kCentre = 1000.0;  // cm
+        constexpr double kScreenC = 400.0;  // px
+        constexpr double kPxPerCm = 0.01;   // 100 cm (1 m) per px
+
+        float x = 0.0f;
+        float y = 0.0f;
+
+        // Walk 10 m north of the centre. North is -Y, so yCm drops; on a north-up
+        // map the dot must rise, i.e. screen Y must drop too.
+        sn2mm::mapWorldToScreen(kCentre, kCentre - 1000.0, kCentre, kCentre, kPxPerCm, kScreenC,
+                                kScreenC, &x, &y);
+        checkNear("10 m north keeps X", x, kScreenC, 1e-6);
+        checkNear("10 m north moves the dot up", y, kScreenC - 10.0, 1e-9);
+
+        // 10 m south is the mirror image, and the two must straddle the centre.
+        sn2mm::mapWorldToScreen(kCentre, kCentre + 1000.0, kCentre, kCentre, kPxPerCm, kScreenC,
+                                kScreenC, &x, &y);
+        checkNear("10 m south moves the dot down", y, kScreenC + 10.0, 1e-9);
+
+        // East is +X and is not mirrored. A mirror here would be a different bug
+        // (the wiki raster and the world share a handedness) but it is one line
+        // away from the sign this block exists for, so it is pinned too.
+        sn2mm::mapWorldToScreen(kCentre + 1000.0, kCentre, kCentre, kCentre, kPxPerCm, kScreenC,
+                                kScreenC, &x, &y);
+        checkNear("10 m east moves the dot right", x, kScreenC + 10.0, 1e-9);
+        checkNear("10 m east keeps Y", y, kScreenC, 1e-6);
+
+        // North-east must land up *and* right: the two signs are independent, and
+        // a fix that negated both would pass the single-axis checks above.
+        sn2mm::mapWorldToScreen(kCentre + 1000.0, kCentre - 1000.0, kCentre, kCentre, kPxPerCm,
+                                kScreenC, kScreenC, &x, &y);
+        checkNear("north-east is up-right (X)", x, kScreenC + 10.0, 1e-9);
+        checkNear("north-east is up-right (Y)", y, kScreenC - 10.0, 1e-9);
+
+        // Round trip. The click path uses the inverse, and a pair that does not
+        // round-trip puts marks where the cursor is not - which looks like a
+        // different bug from a mirrored map, but is the same disagreement.
+        double wx = 0.0;
+        double wy = 0.0;
+        sn2mm::mapWorldToScreen(-330000.0, 470000.0, kCentre, kCentre, kPxPerCm, kScreenC,
+                                kScreenC, &x, &y);
+        sn2mm::mapScreenToWorld(static_cast<double>(x), static_cast<double>(y), kCentre, kCentre,
+                                1.0 / kPxPerCm, kScreenC, kScreenC, &wx, &wy);
+        checkNear("round trip X", wx, -330000.0, 1e-3);
+        checkNear("round trip Y", wy, 470000.0, 1e-3);
+
+        // A click above the centre is a click *north* of it. This is the assertion
+        // that would have failed on the shipped build, and the one a player hits
+        // first: "I clicked there and it put the mark somewhere else".
+        sn2mm::mapScreenToWorld(kScreenC, kScreenC - 10.0, kCentre, kCentre, 1.0 / kPxPerCm,
+                                kScreenC, kScreenC, &wx, &wy);
+        checkNear("click above centre is north", wy, kCentre - 1000.0, 1e-9);
+
+        // Zoom must not flip anything: a tiny pxPerCm is a wide view, a large one a
+        // close view, and north stays up at both ends of the clamp.
+        for (double pxPerCm : {0.0005, 0.02}) {
+            sn2mm::mapWorldToScreen(kCentre, kCentre - 1000.0, kCentre, kCentre, pxPerCm,
+                                    kScreenC, kScreenC, &x, &y);
+            if (!(y < kScreenC)) {
+                std::printf("FAIL %-46s y %.3f not above centre at pxPerCm %.4f\n",
+                            "north stays up at any zoom", static_cast<double>(y), pxPerCm);
+                ++g_failures;
+            }
         }
     }
 

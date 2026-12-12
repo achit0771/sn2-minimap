@@ -93,10 +93,18 @@ int main() {
         const uint32_t shallow = sn2mm::depthRampRgb(0.0f);
         checkTrue("shallow end is teal, not red",
                   channel(shallow, 8) > channel(shallow, 16) && channel(shallow, 0) > channel(shallow, 16));
+        // "Dark" is bounded from both sides now. The floor is what stops a trench
+        // from being drawn in the same near-black as the disc's own background
+        // (0xD0100A08, luma 11.6) - the player read that as "the map stopped
+        // rendering". The ceiling is what keeps the ramp a depth cue at all; a
+        // deep trench drawn at mid-blue says "shallow" and is just as wrong.
         const uint32_t deep = sn2mm::depthRampRgb(700.0f);
-        checkTrue("deep end is blue-dominant and dark",
-                  channel(deep, 0) > channel(deep, 8) && channel(deep, 8) >= channel(deep, 16) &&
-                      luma(deep) < 20.0);
+        checkTrue("deep end is blue-dominant",
+                  channel(deep, 0) > channel(deep, 8) && channel(deep, 8) >= channel(deep, 16));
+        checkTrue("deep end is darker than mid-ramp",
+                  luma(deep) < luma(sn2mm::depthRampRgb(150.0f)));
+        checkTrue("deep end stays above the disc background",
+                  luma(deep) > 2.0 * luma(0x100A08u) && luma(deep) < 60.0);
     }
 
     // Packing: depthColour must return 0xAABBGGRR, so the byte at bits 0..7 is the

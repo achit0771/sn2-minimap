@@ -14,6 +14,7 @@
 #include <cstdint>
 
 #include "render/mapasset.h"
+#include "ui/mapprojection.h"
 
 namespace sn2mm {
 
@@ -31,18 +32,17 @@ struct BasemapView {
     double cmPerPx;  // world cm per screen px
 };
 
-// Screen px -> world cm. East is +X, north is +Y, and screen Y grows downward, so
-// the Y term is subtracted.
+// Screen px -> world cm. East is +X and north is -Y (measured, see
+// ui/mapprojection.h), so with screen Y growing downward the Y term is added.
 inline void basemapScreenToWorld(const BasemapView& v, double px, double py, double* xCm,
                                  double* yCm) {
-    const double cx = (static_cast<double>(v.x0) + v.x1) * 0.5;
-    const double cy = (static_cast<double>(v.y0) + v.y1) * 0.5;
-    *xCm = v.centreX + (px - cx) * v.cmPerPx;
-    // centreY, not cy: the anchor is the view's world centre. Getting this wrong
-    // samples near world 0 while the view is elsewhere, every sample comes back
-    // off-map, and the panel draws only its background - which looks like a
+    // The anchor is the view's world centre, not the screen centre: getting this
+    // wrong samples near world 0 while the view is elsewhere, every sample comes
+    // back off-map, and the panel draws only its background - which looks like a
     // broken camera, not a broken sampler.
-    *yCm = v.centreY - (py - cy) * v.cmPerPx;
+    mapScreenToWorld(px, py, v.centreX, v.centreY, v.cmPerPx,
+                     (static_cast<double>(v.x0) + v.x1) * 0.5,
+                     (static_cast<double>(v.y0) + v.y1) * 0.5, xCm, yCm);
 }
 
 // Samples the panel into `grid` (row-major, cols x rows), one sample per block at

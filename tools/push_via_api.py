@@ -6,10 +6,18 @@ normally. So pushing over the normal transport is not an option, but the REST
 API is.
 
 The commit is rebuilt server-side rather than uploaded: same base tree, same
-blobs, same author/committer identity, same timestamps. Git object hashes are
-deterministic, so when every field is replicated exactly the resulting SHA
-equals the local one and the two histories line up with no merge. The script
-checks that and refuses to move the ref if they diverge.
+blobs, same author/committer identity, same timestamps. What the script
+guarantees is that the **tree** round-trips byte for byte - every blob is
+verified by its content hash, and the assembled tree is compared against the
+local one before the ref moves.
+
+The commit SHA is a different matter and is deliberately not compared. GitHub
+rewrites commit objects on the way in (it normalises the message and strips the
+trailing newline), so the same content comes back with a different id. The
+remote therefore diverges from the local history by SHA while agreeing on every
+file. That is why the base is the remote ref rather than the local parent: the
+parent commit we would otherwise name does not exist on the server, only its
+twin does, and naming it fails with "Parent SHA does not exist".
 
 Everything goes through curl rather than urllib: Python's TLS handshake to
 api.github.com dies with SSL UNEXPECTED_EOF on this network while curl's
@@ -135,10 +143,37 @@ def main():
     committer = split_ident(fields["committer"])
     parent = fields["parent"]
 
-    # The base must be the tree the parent commit points at, not this commit's
-    # own tree - that one does not exist on the server yet, and naming it as the
-    # base is what "base_tree is not a valid tree oid" means.
+    # The base must be a tree the server already has. Two candidates, and they
+    # are not interchangeable:
+    #
+    #   - the local parent's tree, when the parent was pushed by this script and
+    #     therefore exists on the server;
+    #   - whatever the remote ref points at right now.
+    #
+    # They are normally the same tree, and when they are, either works. They
+    # diverge whenever a commit reached GitHub by another route: the server
+    # rewrites commit objects (it normalises the message and drops the trailing
+    # newline), so the SHA it hands back is not the local one. Pushing the next
+    # commit from the local parent then fails with "Parent SHA does not exist or
+    # is not a commit object" - the parent we named is not on the server, only
+    # its twin is.
+    #
+    # So: anchor on the remote ref, and treat the local parent's tree as a check
+    # rather than as the base. If the two trees disagree, the branch has moved
+    # underneath us and the diff below would be against the wrong base - that is
+    # a real problem and worth stopping for.
+    remote = call("GET", "/repos/%s/git/ref/heads/%s" % (slug, ref), token)
+    remote_sha = remote["object"]["sha"]
+    remote_commit = call("GET", "/repos/%s/git/commits/%s" % (slug, remote_sha), token)
+    base_tree = remote_commit["tree"]["sha"]
+
     parent_tree = git("rev-parse", "%s^{tree}" % parent).strip()
+    if parent_tree != base_tree:
+        raise SystemExit(
+            "remote %s is at %s (tree %s) but this commit's parent %s has tree %s.\n"
+            "The branch moved since this commit was made - rebase it before pushing."
+            % (ref, remote_sha[:12], base_tree[:12], parent[:12], parent_tree[:12])
+        )
 
     changed = [p for p in git("diff", "--name-only", parent, sha).split("\n") if p]
 
@@ -181,16 +216,23 @@ def main():
     commit = call("POST", "/repos/%s/git/commits" % slug, token, {
         "message": message,
         "tree": tree["sha"],
-        "parents": [parent],
+        "parents": [remote_sha],
         "author": {"name": author[0], "email": author[1], "date": author[2]},
         "committer": {"name": committer[0], "email": committer[1], "date": committer[2]},
     })
-    if commit["sha"] != sha:
+
+    # The SHA is not expected to match. The server rewrites commit objects - it
+    # normalises the message and strips the trailing newline - so the same
+    # content comes back with a different id. What must match is the tree: that
+    # is the snapshot of the files, and it is the only thing a reader of the
+    # branch sees. A mismatch there means the blobs did not survive the round
+    # trip, and that is worth stopping for.
+    if commit["tree"]["sha"] != tree["sha"]:
         raise SystemExit(
-            "server built %s but local is %s; refusing to move the ref.\n"
-            "Something in the commit object was not reproduced exactly." % (commit["sha"], sha)
+            "server stored tree %s but we sent %s; refusing to move the ref."
+            % (commit["tree"]["sha"], tree["sha"])
         )
-    print("commit %s (matches local)" % commit["sha"][:12])
+    print("commit %s (tree matches; local sha was %s)" % (commit["sha"][:12], sha[:12]))
 
     refs = call("PATCH", "/repos/%s/git/refs/heads/%s" % (slug, ref), token, {
         "sha": commit["sha"],

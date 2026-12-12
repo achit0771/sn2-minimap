@@ -28,13 +28,21 @@ struct DepthStop {
 // Teal shelf -> blue slope -> near-black trench. Six stops is enough for a
 // smooth gradient over 600 m and few enough that the hand-picked values stay
 // hand-checkable; more stops mostly encode noise in the heightfield.
+// The deep half was lifted after the disc shipped looking half-unrendered. The
+// player was hovering over a 282 m bottom, the ramp drew it at luma 33 against a
+// disc background of luma 11, and on a monitor that reads as "the map stopped
+// drawing" rather than "the water is deep". A depth ramp still has to go dark -
+// that is the whole signal - but it has to stay *blue* while it does, so the
+// floor of the ramp is now a readable navy instead of near-black. Anything
+// darker than this and the player cannot tell deep water from no data, which is
+// the one confusion this palette must never create.
 inline constexpr DepthStop kDepthStops[] = {
     {0.0f, 0x6FD6C8},    // sunlit sand: pale teal
     {20.0f, 0x3FB4B4},   // shallow reef
     {60.0f, 0x2A7FA8},   // shelf edge
-    {150.0f, 0x1B4A78},  // open slope
-    {320.0f, 0x0E2447},  // deep water
-    {700.0f, 0x040A18},  // trench, almost black
+    {150.0f, 0x26679E},  // open slope
+    {320.0f, 0x17457A},  // deep water
+    {700.0f, 0x0C2244},  // trench: dark, but still blue
 };
 inline constexpr int kDepthStopCount = sizeof(kDepthStops) / sizeof(kDepthStops[0]);
 

@@ -353,10 +353,13 @@ int MapAsset::sample(double xCm, double yCm, int mip) const {
     const MapMip& rung = mips_[static_cast<size_t>(mip)];
     if (rung.size <= 0) return -1;
 
-    // Row 0 of the grid is the top of the map, which is the largest Y: the wiki
-    // image is north-up and the world's +Y is north. Getting this backwards
-    // mirrors the whole map, which is why _probe_affine.py checks a marker at the
-    // far corner rather than near the centre.
+    // Row 0 of the grid is the top of the image, and the image's top is the
+    // world's largest Y - which is the *south* end, because north is -Y. This is
+    // the wiki raster's own layout, verified against the markers' own lat/long in
+    // tools/wikimap/markers.json (corr(pixelY, mercatorY) = -1.0000 over 8135
+    // points), so the sampler is not mirrored. Everything that *draws* the map has to match this
+    // row order, not the other way round; ui/mapprojection.h is where that sign
+    // lives, and it is the one that was wrong.
     //
     // The grid covers [minX, maxX) across and (minY, maxY] down; the bottom row's
     // span reaches minY, so a point exactly on the south edge belongs to the last
