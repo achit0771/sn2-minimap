@@ -147,7 +147,12 @@ struct Config {
     // How strongly the warning tint mixes into the depth colour. A full replace
     // would erase the bathymetry where it matters most; this reads as "different"
     // while the depth ramp stays legible underneath.
-    float ceilingWarnTint = 0.55f;
+    //
+    // Measured, not guessed: at 0.55 over the teal shelf the mix came out (164,170,104),
+    // which is the same sort of brightness as the shelf and reads as a smudge; at 0.75
+    // it is (196,167,78), clearly a separate layer, and the depth shading underneath is
+    // still readable. 1.0 hides the depth ramp completely.
+    float ceilingWarnTint = 0.75f;
 
     // --- markers --------------------------------------------------------
     // Per-layer toggles. Beacons and bases are what you navigate by; vehicles

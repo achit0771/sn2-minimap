@@ -58,6 +58,8 @@ tools/look_*.png
 tools/disc_zoom*.png
 tools/disc_warn.png
 tools/disc_nowarn.png
+tools/disc_*.png
+tools/d_*.png
 
 # --- generated symbol dumps ---
 # tools/pdb_staticclasses.py writes these; 140 KB of RVA -> name pairs that the
