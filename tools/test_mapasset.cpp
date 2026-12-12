@@ -68,6 +68,60 @@ int main(int argc, char** argv) {
     checkTrue("five rungs", map.mipCount() == 5);
     checkTrue("palette has 64 entries", map.paletteCount() == 64);
 
+    // The palette's channel order. This is the one property of the map that no
+    // other check in this file can catch: a swapped red and blue still yields 64
+    // plausible colours, still samples in range, still draws. It only looks wrong.
+    // It did look wrong for weeks - the wiki's blue water came out brown.
+    //
+    // So read the palette bytes straight out of the file (magic, then version,
+    // mip count, palette count, then R,G,B triples) and assert that
+    // paletteColour() puts them where ImGui expects: red in the low byte, blue at
+    // bit 16. Comparing against the file, not against a hand-written constant,
+    // means the assertion keeps working if the bake is re-palettised.
+    {
+        std::FILE* raw = std::fopen(path, "rb");
+        checkTrue("the asset opens for the palette check", raw != nullptr);
+        unsigned char head[16] = {0};
+        const bool headOk = raw != nullptr && std::fread(head, 1, sizeof(head), raw) == sizeof(head);
+        checkTrue("the asset has a header", headOk);
+        if (headOk) {
+            // magic(4) then version, mip count, palette count - little endian,
+            // so the palette count is the fourth word.
+            const uint32_t paletteCount = static_cast<uint32_t>(head[12]) |
+                                          (static_cast<uint32_t>(head[13]) << 8) |
+                                          (static_cast<uint32_t>(head[14]) << 16) |
+                                          (static_cast<uint32_t>(head[15]) << 24);
+            checkTrue("header palette count matches the reader", paletteCount == 64);
+
+            unsigned char rgb[64 * 3] = {0};
+            const size_t want = paletteCount * 3;
+            const bool bodyOk = std::fread(rgb, 1, want, raw) == want;
+            checkTrue("the palette body reads", bodyOk);
+            if (bodyOk) {
+                bool orderOk = true;
+                int firstBad = -1;
+                for (uint32_t i = 0; i < paletteCount; ++i) {
+                    const uint32_t packed = map.paletteColour(static_cast<int>(i));
+                    const uint32_t red = packed & 0xFFu;
+                    const uint32_t green = (packed >> 8) & 0xFFu;
+                    const uint32_t blue = (packed >> 16) & 0xFFu;
+                    if (red != rgb[i * 3] || green != rgb[i * 3 + 1] || blue != rgb[i * 3 + 2]) {
+                        orderOk = false;
+                        if (firstBad < 0) firstBad = static_cast<int>(i);
+                    }
+                }
+                checkTrue("palette red sits in the low byte and blue at bit 16", orderOk);
+                if (!orderOk) {
+                    const uint32_t bad = map.paletteColour(firstBad);
+                    std::printf("  entry %d: file R,G,B = %u,%u,%u  packed = R%u G%u B%u\n", firstBad,
+                                rgb[firstBad * 3], rgb[firstBad * 3 + 1], rgb[firstBad * 3 + 2],
+                                bad & 0xFFu, (bad >> 8) & 0xFFu, (bad >> 16) & 0xFFu);
+                }
+            }
+        }
+        if (raw != nullptr) std::fclose(raw);
+    }
+
     // The ladder ascends and doubles. A rung out of order would make
     // mipForMetresPerPixel choose the wrong one, which looks like blur, not a bug.
     int previous = 0;

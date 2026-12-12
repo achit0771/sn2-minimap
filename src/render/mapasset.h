@@ -97,8 +97,9 @@ public:
 
     int paletteCount() const { return static_cast<int>(palette_.size() / 3); }
 
-    // Palette entry as 0xFFRRGGBB (opaque). Out-of-range indices come back as
-    // magenta so a broken sample is visible rather than silently black.
+    // Palette entry as 0xAABBGGRR (opaque) - ImGui's byte order, not R,G,B. The
+    // file stores R,G,B; the conversion happens here. Out-of-range indices come
+    // back as magenta so a broken sample is visible rather than silently black.
     uint32_t paletteColour(int index) const;
 
     int mipCount() const { return static_cast<int>(mips_.size()); }

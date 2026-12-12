@@ -305,9 +305,19 @@ uint32_t MapAsset::paletteColour(int index) const {
     if (index < 0 || index >= paletteCount()) {
         return 0xFFFF00FFu;  // magenta: a broken sample should be visible
     }
+    // The file stores palette entries as R,G,B in that order, and ImGui wants
+    // 0xAABBGGRR - red in the low byte. So the byte that lands lowest is rgb[2].
+    //
+    // Getting this backwards is invisible to any check that only asks "is this a
+    // palette entry": both orders produce a set of 64 plausible colours. What it
+    // is not invisible to is the picture. Measured on a fullscreen-map screenshot
+    // against the shipped asset, sampling 298,662 pixels inside the map square:
+    // exact palette hits were 0 (0.00%) as R,G,B and 292,822 (98.04%) as B,G,R.
+    // The map was painted with its red and blue exchanged, which is why the wiki's
+    // blue water came out brown and its sand came out pale blue.
     const uint8_t* rgb = palette_.data() + index * 3;
-    return 0xFF000000u | (static_cast<uint32_t>(rgb[0]) << 16) |
-           (static_cast<uint32_t>(rgb[1]) << 8) | static_cast<uint32_t>(rgb[2]);
+    return 0xFF000000u | (static_cast<uint32_t>(rgb[2]) << 16) |
+           (static_cast<uint32_t>(rgb[1]) << 8) | static_cast<uint32_t>(rgb[0]);
 }
 
 int MapAsset::mipSize(int index) const {

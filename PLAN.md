@@ -487,12 +487,18 @@ z=0 与 z=-60000 cm 的返回值**一字不差**（comps=4 族恒 -282.1 m，com
       57.147 cm/px），运行时同色合并且按预算逐级放粗；见 NOTES《全屏大地图》。
       实机：`M` 出图、拖拽平移、滚轮缩放、`C` 居中。**还没做的：迷雾***
 - [x] 地图朝向：北必须在上
-      —— *投影原本假设「北 = +Y」，而实测北是 **-Y**（§3.3），底图烘焙的 wiki 图又是
-      south-up，两个错误互相抵消，画出来是一张「看着合理但南北颠倒」的图。修法是把
+      —— *投影原本假设「北 = +Y」，而实测北是 **-Y**（§3.3）。修法是把
       world-Y ↔ screen-Y 抽成 `ui/mapprojection.h` 里的纯函数，符号只写一次；
       `test_geom` 加「北在上」断言（此前 8 个单测没有一个测方向，这正是它能混过去的原因）。
       实机判据：`tools/test_orientation.py` 在面板中心上下各落一个点，比世界 Y —— 
       `up dY -180.0 m / down dY +180.0 m`，PASS*
+- [x] 底图颜色与 wiki 一致（调色板通道序）
+      —— *`MapAsset::paletteColour` 把 R,G,B 当成了 0xFFRRGGBB 拼，而 ImGui 要的是
+      `0xAABBGGRR`（红在低字节），红蓝互换 —— 蓝白水域画成米黄、陆地画成蓝绿，
+      这才是「全屏地图对不上 wiki」的主因。判据不是看图：底图是不透明矩形，像素必须
+      **逐字节等于**某个调色板项，`tools/verify_basemap.py` 实测 ImGui 序命中 98.61%、
+      R,G,B 序命中 0.00%（修之前正好相反）。`tools/test_mapasset.cpp` 现在直接读
+      `sn2map.bin` 的文件头，逐项断言 `paletteColour` 的红在低字节、蓝在 bit16*
 - [x] 点击地图插标记 / 改名 / 换色 / 删除
       —— *落盘 `markers_<saveid>.json`，每行一条（首行是 `{"v":1,"save":...}` 头），
       见 NOTES《玩家自己的标记》。存档 id 按「最新 mtime 的 `savegame_*.sav`」探测，
@@ -800,11 +806,14 @@ GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、右�
 
 ## 附：下次开工从哪接
 
-2026-12-12 收尾时的状态：`ctest` **9/9** 绿，`tools/test_marks.py` 与
-`tools/test_orientation.py` 实机 PASS，头顶警示已实机验证。
+2026-12-12 收尾时的状态：`ctest` **9/9** 绿，`tools/test_marks.py`、
+`tools/test_orientation.py`、`tools/verify_basemap.py`、`tools/verify_rows.py` 实机 PASS，
+头顶警示已实机验证。
 
 **v0.2 已完成**：大地图点击插标记（落盘 `markers_<saveid>.json`、`R` 改名、`F` 换色、
-`Delete` 删除、`Esc` 取消选中）；大地图南北颠倒已修（`ui/mapprojection.h`）；圆盘深水色带已提亮。
+`Delete` 删除、`Esc` 取消选中）；大地图南北颠倒已修（`ui/mapprojection.h`）；
+底图红蓝对调已修（`MapAsset::paletteColour`，实机 `tools/verify_basemap.py` 精确命中 98.61%）；
+圆盘深水色带已提亮。
 
 **v0.3 已做的那一项**：头顶警示（§4.5）。原计划是「洞穴层 Z 切片」，但探针证明
 `GetHeightAtLocation` 忽略查询点的 Z（§4.3），引擎根本答不出「脚下某深度是什么」，

@@ -797,35 +797,47 @@ PDB 里没有能直接读出存档 GUID 的符号（`UUWESaveGame*` 一族都不
 地图开着时它独占键盘和滚轮（`C` 居中到玩家，拖拽平移，滚轮缩放），因为圆盘
 这时根本没画在屏上，让它偷偷改自己的缩放档是改一个看不见的东西。
 
-## 全屏地图的南北：两个错误互相抵消，所以看着对
+## 全屏地图对不上 wiki：不是南北，是红蓝
 
-大地图曾经整张上下颠倒。原因不是一处写错，是**两处**各自都错，且方向一致，于是画出来
-「看着合理」，只有对着世界走一遍才露馅。
+玩家报「全屏地图对不上 wiki」。第一反应是方向 —— 这张图此前确实南北颠倒过一次。但两个
+硬判据证明方向一直是对的，真正的错是把红和蓝画反了。
 
-- `worldToScreenImpl` 写的是 `*outY = cy - (yCm - centreY) * pxPerCm`，注释说
-  「North is up, so +Y goes up the screen」——**假设北是 +Y**。
-- `MapAsset::sample` 写的是 `fy = (kMapMaxY - yCm) / cellCm`，注释说
-  「Row 0 of the grid is the top of the map, which is the largest Y: the wiki image is north-up」——**同样假设北是 +Y**，而且**后半句是错的**。
-- 实测北是 **-Y**（见《北向：已实测确认是 `-Y`》）。所以玩家往北游，屏幕上的点往下走。
+### 判据一：底图的像素必须逐字节等于调色板里的某个颜色
 
-底图那边还有一层：`tools/wikimap/simple.webp` 本身是 **south-up**（图像顶部是南方）。
-判据不靠世界坐标，靠 marker 自带的经纬度：`corr(pixelY, mercatorY) = -1.0000`，
-mercY 越小越北而 pixelY 越大 → 行号大 = 下方 = 北。所以「图 south-up」+「sample 按 north-up
-取行」正好再翻一次，两层错叠成一张视觉上没毛病的图。
+底图是不透明的矩形，每块填一个精确的调色板项，没有渐变、没有 alpha 混合。所以游戏截图里
+底图的像素必须**等于**调色板里的某一项，不是「接近」。`tools/verify_basemap.py` 拿
+`assets/sn2map.bin` 的调色板做集合，在底图方块内抽 430336 像素：
 
-### 修法
+- 按 ImGui 的 `0xAABBGGRR` 解 → 精确命中 **424339（98.61%）**
+- 按 R,G,B 顺序解 → 精确命中 **0（0.00%）**
 
-把 world-Y ↔ screen-Y 的映射抽成 `src/ui/mapprojection.h` 的纯函数，符号只写一次，
-四个调用点全部改走它：`bigmap.cpp` 的正投影与逆投影、`basemapgrid.h` 的屏幕→世界、
-`mapasset.cpp` 的世界→行。改一处必须同步改逆变换，分散在四个文件里迟早漏。
+修之前这两个数正好反过来（0.00% / 98.04%）。这个判据不需要裁剪对齐、不需要缩放、不依赖
+wiki 图的任何性质，只有「是」和「不是」两种结果。
 
-### 为什么八个单测一个都没抓到
+### 判据二：行序
 
-`test_mapasset.cpp` 的文件头原本就写着「The *orientation* of the grid is not assertable
-from the file alone」——这句话是对的，但它被当成了「所以不用测」。实际上方向可以从
-**函数契约**测：给定两个世界点，北边那个必须画在上面。`test_geom` 现在有这条断言。
-这跟《worldToDisc 把 ahead 和 right 两轴写反》是同一条教训：**自洽性检查验不出方向错**，
-因为错的变换和它的逆变换永远互相自洽。
+`tools/verify_rows.py` 把 rung 1（256 px，一格 1280 cm）的每个 texel 中心反投到屏幕，读那
+一个像素：按代码的行序 54.13%，反过来 2.50%。剩下 43% 落在两种都不是，那是 8 px 绘制块
+与 12.8 px texel 错位造成的边缘，不是方向问题。
+
+### 根因
+
+`src/render/mapasset.cpp` 的 `MapAsset::paletteColour`：文件里存的是 R,G,B，而 ImGui 的
+颜色是 `0xAABBGGRR`（低字节是红）。原代码把 `rgb[0]`（红）放进 bit16、`rgb[2]`（蓝）
+放进低字节，红蓝互换。wiki 的蓝白水域因此在游戏里变成米黄，米黄陆地变成蓝绿 —— 这才是
+「对不上 wiki」的主因。
+
+### 我判错的那一次（保留，作为教训）
+
+上一轮我判「底图上下颠倒」，依据是 markers.json 的经纬度：`corr(pixelY, mercatorY) = -1.0000`，
+推出图像顶行是南方；而 `sample` 的 `fy = (kMapMaxY - yCm) / cellCm` 把最大 Y（南端）送到
+row 0。这两句话都成立，**结论却错** —— 因为它们并不矛盾：图像顶行是南，row 0 也是南，
+`sample` 本来就是对的。我把「图像是 south-up」直接读成了「sample 假设 north-up」，中间
+少了一步核对。
+
+教训：**相关性能证明「谁是北」，不能证明「代码把北画在哪」**。要判代码，得拿代码的输出和
+像素比，那就是判据一、二在做的事。这也是《worldToDisc 把 ahead 和 right 两轴写反》的同一条：
+自洽性检查验不出方向错，因为错的变换和它的逆变换永远互相自洽。
 
 ## 圆盘上的「黑块」不是没渲染，是深水本来就黑
 
