@@ -135,6 +135,29 @@ inline float terrainHeightAt(const TerrainSnapshot& view, double xCm, double yCm
     return sum / weight;
 }
 
+// Whether the ring walk has to start over, now that the player has moved.
+//
+// The walk can end two ways, and only one of them used to be noticed:
+//   * it stops early because a whole ring came back empty - that sets
+//     fillExhausted, and moving was already allowed to clear it;
+//   * it simply runs out of rings. That sets no flag at all: windowHalf > maxRing
+//     is the loop's own guard, so nothing recorded that the fill was over.
+//
+// A player who stands still long enough to fill all 128 rings therefore kept that
+// window forever. The fill never ran again, every cell entered afterwards kept
+// the NaN that "not sampled" publishes as, and the disc drew background where the
+// seabed should be - but only in the direction the player had walked away from,
+// which is why it looked like a loading radius rather than a bug.
+//
+// Pulled out of tick() so the rule is testable: it is two comparisons, and one of
+// them is the one that was missing.
+inline bool terrainFillRestart(bool moved, bool fillExhausted, int windowHalf) {
+    if (!moved) {
+        return false;
+    }
+    return fillExhausted || windowHalf > kTerrainHalf - 1;
+}
+
 // A landscape actor plus the identity it had when it was verified.
 //
 // The two vtable words are what make a cached pointer safe to call into. A

@@ -593,15 +593,20 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
         int dj = 0;
         ringCellAt(ring, cursorCol_, &di, &dj);
         ++cursorCol_;
-        ++spent;
 
         const int64_t gx = playerCellX + di;
         const int64_t gy = playerCellY + dj;
         const int slot = slotOf(gx, gy);
         const int64_t tag = tagOf(gx, gy);
         if (tags_[slot] == tag) {
-            continue;  // already sampled; the cursor will move past it
+            // Already sampled: skip it for the cost of a comparison, and do not
+            // charge it to the budget. Charging it was what made the restart
+            // useless in practice - the first walk after a restart re-reads all
+            // 16129 cells, which at a 64-call budget is four seconds of walking
+            // before the first new sample is even attempted.
+            continue;
         }
+        ++spent;
 
         const double xCm = (static_cast<double>(gx) + 0.5) * kTerrainCellCm;
         const double yCm = (static_cast<double>(gy) + 0.5) * kTerrainCellCm;
@@ -644,13 +649,18 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
     // so a fill that is still in progress becomes visible without waiting for
     // the player to move.
     const bool moved = publishedCellX_ != playerCellX || publishedCellY_ != playerCellY;
-    if (moved && fillExhausted_) {
+    if (terrainFillRestart(moved, fillExhausted_, windowHalf_)) {
         // Walking into a new cell can bring newly streamed landscape into range,
         // so the "nothing further out" verdict is only good until the player
         // moves. Restart the walk from the centre rather than continuing from the
         // ring that stopped it: cells already in the cache are skipped by their
         // tag for the cost of a comparison, so re-walking is nearly free and it
         // finds the new edge instead of crawling outward a ring per segment.
+        //
+        // This also covers the other way the walk ends: running out of rings.
+        // That used to leave the window pinned to wherever the player stood when
+        // the last ring closed, and nothing ever restarted it - see
+        // terrainFillRestart() for how that looked from the player's seat.
         fillExhausted_ = false;
         cursorCol_ = 0;
         windowHalf_ = 0;

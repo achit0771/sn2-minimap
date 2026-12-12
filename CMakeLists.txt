@@ -94,6 +94,16 @@ target_include_directories(test_ceiling PRIVATE src)
 target_link_options(test_ceiling PRIVATE -static -static-libgcc -static-libstdc++)
 add_test(NAME ceiling COMMAND test_ceiling)
 
+# --- terrain fill test -----------------------------------------------------
+# The disc drew bare background behind the player after a long standstill: the
+# ring walk finishes silently when it runs out of rings, and nothing restarted
+# it. The rule is one comparison in a condition, which no screenshot and no
+# existing test could catch; see tools/test_terrainfill.cpp.
+add_executable(test_terrainfill tools/test_terrainfill.cpp)
+target_include_directories(test_terrainfill PRIVATE src)
+target_link_options(test_terrainfill PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME terrainfill COMMAND test_terrainfill)
+
 # --- map asset test --------------------------------------------------------
 # assets/sn2map.bin is written by tools/bake_map.py and read by
 # src/render/mapasset.cpp: two programs, two languages, one file format. Nothing

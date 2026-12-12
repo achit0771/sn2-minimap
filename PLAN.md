@@ -425,6 +425,25 @@ terrain group 1: 13 proxies, comps=1, -16.2 m at the player
 渲染线程只读已发布快照。实测 `worst slice 28857 us of 8 calls`（首轮），
 稳态 `0 us`。
 
+**填充必须能重启，否则圆盘看起来像「只加载附近」**（2026-12-12 修）。环形填充有两条结束路径：
+
+- **futility 停**：整环 90% 没有 landscape → 置 `fillExhausted_`。玩家跨格时清掉它，
+  这条路一直是通的。
+- **走满停**：`windowHalf_ > maxRing`（64 > 63）是循环自己的守卫，**不置任何标志**。
+  于是站着不动足够久（填满 128 环）之后，这个窗口就被永久钉住了 —— 之后走进去的格
+  全部以 NaN 发布，圆盘在那里露底盘背景。因为是「走开的方向先变空」，看起来像一个
+  加载半径，而不是一个 bug。
+
+修法是把判定抽成 `terrainFillRestart(moved, fillExhausted, windowHalf)`（`src/game/terrain.h`），
+`moved && (fillExhausted || windowHalf > kTerrainHalf - 1)` 都重启。配套的一处同样重要：
+`++spent` 从「取格之后」移到「tag 比较之后」—— 重启后的第一趟要重读全部 16129 格，
+按 tag 跳过是纯比较，若也计入预算，64 次的预算意味着要游 4 秒才尝试第一个新样本。
+
+实机判据是日志里的 `samples` 是否还在涨、`here` 是否不再是 nan：
+修前 `#1620/#1680/#1740/#1800` 全是 `16129 samples ... here nan m`；修后
+`#180: 0 ring, 16510 samples ... here -31.5 m`、`#240: 0 ring, 20827 samples ... here -301.3 m`。
+单测 `tools/test_terrainfill.cpp` 钉住两条结束路径与「不动不重启」。
+
 **洞穴层：数据不存在，不是没做。** 一度以为只要拿到「某一深度的面」就能画洞穴层，
 于是给 `GetHeightAtLocation` 的 `location` 传入不同的 Z 去问（`tools/probe_zslice.py`）：
 z=0 与 z=-60000 cm 的返回值**一字不差**（comps=4 族恒 -282.1 m，comps=1 族恒 -45.2 m），
@@ -806,14 +825,19 @@ GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、右�
 
 ## 附：下次开工从哪接
 
-2026-12-12 收尾时的状态：`ctest` **9/9** 绿，`tools/test_marks.py`、
+2026-12-12 收尾时的状态：`ctest` **10/10** 绿，`tools/test_marks.py`、
 `tools/test_orientation.py`、`tools/verify_basemap.py`、`tools/verify_rows.py` 实机 PASS，
-头顶警示已实机验证。
+头顶警示已实机验证，地形填充重启已实机验证。
 
 **v0.2 已完成**：大地图点击插标记（落盘 `markers_<saveid>.json`、`R` 改名、`F` 换色、
 `Delete` 删除、`Esc` 取消选中）；大地图南北颠倒已修（`ui/mapprojection.h`）；
 底图红蓝对调已修（`MapAsset::paletteColour`，实机 `tools/verify_basemap.py` 精确命中 98.61%）；
 圆盘深水色带已提亮。
+
+**刚修的一个 bug（不属于任何版本，是 v0.2 遗留）**：地形填充走满 128 环之后永不重启，
+玩家游开后圆盘留在原地变成一片底盘背景色，看起来像「只加载了附近一块」。修法见 §4.3，
+单测 `tools/test_terrainfill.cpp`。同一个现象在大地图上是另一回事（底图只覆盖 3277 m 见方，
+视野最宽 7392 m），不是 bug。
 
 **v0.3 已做的那一项**：头顶警示（§4.5）。原计划是「洞穴层 Z 切片」，但探针证明
 `GetHeightAtLocation` 忽略查询点的 Z（§4.3），引擎根本答不出「脚下某深度是什么」，

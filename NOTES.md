@@ -9,9 +9,10 @@
 > 右上角锚定、读数三行居中放大、地形色带已上。要一份「现在是什么样」的说明，
 > 看 [README.md](README.md)；要「为什么是这样」，才往下读。
 >
-> 当前状态：地形层已实机验收，**全屏大地图（`M`）底图 + 平移缩放 + wiki 点已上**，
-> `ctest` 七个 target 全绿（geom / json / palette / mapasset / basemap /
-> basemap_asset / configfile）。没做的：大地图的点标记、迷雾、洞穴层。
+> 当前状态：地形层已实机验收，**全屏大地图（`M`）底图 + 平移缩放 + wiki 点 + 自己的标记已上**，
+> `ctest` **十个 target** 全绿（geom / json / palette / ceiling / terrainfill / mapasset /
+> basemap / basemap_asset / configfile / usermarks）。迷雾已舍去；洞穴层证明数据不存在，
+> 改成头顶警示。没做的：v0.3 其余三项（方位距离读数、路径回溯、多人）。
 
 ## 本轮已确认
 
@@ -947,3 +948,75 @@ Z -19.7（悬垂岩架下，13.1% 的格头顶有地形），只改 `ceilingWarn
 
 覆盖率三档几乎不变（18.30 / 18.34 / 18.34），说明改的只是颜色不是面积，这正是对照该有的样子。
 默认值据此定为 0.75。
+
+## 地形填充走满之后不会重启：一个「看起来像加载半径」的 bug
+
+2026-12-12 修。用户报「进存档后只加载当前区块附近的小地图，其他地区显示黑色」。
+
+### 环形填充有两条结束路径，只有一条置了标志
+
+`src/game/terrain.cpp` 的填充是环形、由内向外、每帧花一个有界时间片：
+
+```cpp
+while (spent < budget_) {
+    if (windowHalf_ > maxRing || fillExhausted_) break;   // 唯一出口
+    ...
+    if (cursorCol_ >= cells) {                            // 一整环填完
+        if (ring > 0 && ringProbed_ > 0 && ringMissed_ * 10 >= ringProbed_ * 9) {
+            fillExhausted_ = true;                        // 路径一：整环空
+            break;
+        }
+        cursorCol_ = 0; ++windowHalf_; ...; continue;      // 路径二：往下一环
+    }
+}
+```
+
+- **路径一（futility 停）** 置了 `fillExhausted_`，而 `moved && fillExhausted_` 会重置它 —— 通。
+- **路径二（走满停）** 是循环自己的守卫 `windowHalf_ > maxRing`（64 > 63），**什么都不置**。
+
+于是站着不动足够久（128 环填满，16129 格）之后，这个窗口被永久钉死：之后玩家走进的格
+一律以 NaN 发布，圆盘在那里露底盘背景色。因为「走开的方向先变空」，
+看起来像一个**加载半径**，而不是一个 bug —— 这是它活了这么久的原因。
+
+### 三条咬合的证据
+
+1. 日志 `#1620/#1680/#1740/#1800` 全是 `16129 samples` 不再增长，而
+   `1 + 8*(1+2+...+63) = 16129` 恰好是整网格。
+2. 同批日志 `here nan m` —— 玩家自己那一格的 tag 对不上，说明它从未被填过。
+3. 暗区是**方位性**的（S 1.3% / SW 0.4% 亮、E 92.6% 暗），不是同心环 ——
+   玩家从 X -2929 Y 4794 走到 X -3251 Y 4256（北 = -Y，向北 538 m），数据留在南边。
+
+第 3 条最有用：**同心环 = 采样半径问题，方位性 = 数据过期问题**。这个区分省掉了
+一大段往「格太小 / 时间片不够」方向的瞎猜。
+
+### 修法与它的一个配套细节
+
+判定抽成纯函数，两条结束路径都认：
+
+```cpp
+inline bool terrainFillRestart(bool moved, bool fillExhausted, int windowHalf) {
+    if (!moved) return false;
+    return fillExhausted || windowHalf > kTerrainHalf - 1;
+}
+```
+
+配套的一处同样重要：`++spent` 从「取格之后」移到「tag 比较之后」。重启后的第一趟要
+重读全部 16129 格，按 tag 跳过是纯比较；若也计入预算，64 次的预算意味着玩家要游
+4 秒才尝试到第一个新样本。
+
+### 实机判据：`samples` 在涨、`here` 不是 nan
+
+- 修前：`#1620/#1680/#1740/#1800: 64 ring, 16129 samples ... here nan m`
+- 修后：`#180: 0 ring, 16510 samples ... here -31.5 m`、`#240: 0 ring, 20827 samples ... here -301.3 m`
+
+`0 ring` 说明 `windowHalf_` 回到了 0，`samples` 超过 16129 说明新格真的采到了。
+圆盘侧的判据仍然是数像素：圆内匹配底盘背景色 `(16,10,8)`（容差 6）或 luma < 30 的
+像素数，修后 **0 / 80379 = 0.0%**。
+
+### 另一件事：大地图的「黑」不是这个
+
+大地图不画实时地形，它画的是离线烘焙的 wiki 位图，只覆盖
+`kMapMinX..kMapMaxX / kMapMinY..kMapMaxY`（3277 m 见方）。而大地图视野最宽 7392 m，
+所以拉远时四周必然是面板背景色。这不是没加载完，是那里本来就没有图 ——
+要补只能往里叠实时地形色带，那是另一个功能。
+
