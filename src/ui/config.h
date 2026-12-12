@@ -132,6 +132,23 @@ struct Config {
     // about 2 m the bands are finer than the heightfield itself.
     float terrainBandMetres = 5.0f;
 
+    // Warn where a terrain surface sits above the player. The disc can only draw
+    // the topmost surface (see render/ceiling.h for why that is a hard limit of
+    // GetHeightAtLocation, not a shortcut), so an overhang hides the floor under
+    // it and looks exactly like open water. Tinting those blocks is the one true
+    // statement the map can still make about them.
+    //
+    // On by default: it is a warning, and a warning you have to discover in the
+    // settings file has already failed. The threshold is deliberately small - the
+    // 150 m probe found the highest nearby surface only 18.7 m above the player,
+    // so anything above 10 m would almost never fire.
+    bool showCeilingWarn = true;
+    float ceilingWarnMetres = 5.0f;
+    // How strongly the warning tint mixes into the depth colour. A full replace
+    // would erase the bathymetry where it matters most; this reads as "different"
+    // while the depth ramp stays legible underneath.
+    float ceilingWarnTint = 0.55f;
+
     // --- markers --------------------------------------------------------
     // Per-layer toggles. Beacons and bases are what you navigate by; vehicles
     // matter less (you can usually see your own) but are cheap to keep on.
@@ -214,6 +231,10 @@ struct Config {
     // Marker distance labels are dimmer than the main readout so they do not
     // compete with it.
     uint32_t colMarkerText = 0xC0E0E0E0;
+    // Overhead-terrain tint. Amber, because it is the one hue already used on the
+    // disc for "something to notice" (colBeacon) and it survives being mixed into
+    // both the pale shelf and the navy trench without turning either into mud.
+    uint32_t colCeilingWarn = 0xFF30B0FF;
 };
 
 }  // namespace sn2mm

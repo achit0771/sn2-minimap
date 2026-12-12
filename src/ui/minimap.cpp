@@ -539,7 +539,8 @@ void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapsh
     // the terrain layer is drawn first.
     if (cfg.showTerrain && player.valid && terrain.valid) {
         drawTerrain(painter, l.cx, l.cy, l.radius, player.heading, player.location.X,
-                    player.location.Y, 0.0, cfg.rangeMetres(), terrain, cfg);
+                    player.location.Y, player.location.Z, 0.0, cfg.rangeMetres(), terrain,
+                    cfg);
     }
     drawRangeRings(painter, l, cfg);
     drawGrid(painter, l, cfg);

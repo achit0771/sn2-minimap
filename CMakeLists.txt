@@ -84,6 +84,16 @@ target_include_directories(test_palette PRIVATE src)
 target_link_options(test_palette PRIVATE -static -static-libgcc -static-libstdc++)
 add_test(NAME palette COMMAND test_palette)
 
+# --- ceiling warning test --------------------------------------------------
+# The disc can only draw the topmost terrain surface, so an overhang is
+# indistinguishable from open water unless the map says which blocks are
+# overhead. The rule is two comparisons and one colour blend, which is exactly
+# the size of thing that gets a sign wrong; see tools/test_ceiling.cpp.
+add_executable(test_ceiling tools/test_ceiling.cpp)
+target_include_directories(test_ceiling PRIVATE src)
+target_link_options(test_ceiling PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME ceiling COMMAND test_ceiling)
+
 # --- map asset test --------------------------------------------------------
 # assets/sn2map.bin is written by tools/bake_map.py and read by
 # src/render/mapasset.cpp: two programs, two languages, one file format. Nothing

@@ -25,6 +25,7 @@
 
 #include <cmath>
 
+#include "render/ceiling.h"
 #include "render/palette.h"
 
 namespace sn2mm {
@@ -58,8 +59,8 @@ void clampToDisc(float* x, float* y, float radius) {
 }  // namespace
 
 void drawTerrain(Painter& painter, float cx, float cy, float radius, double heading,
-                 double playerXCm, double playerYCm, double surfaceZCm, float metresPerRadius,
-                 const TerrainSnapshot& terrain, const Config& cfg) {
+                 double playerXCm, double playerYCm, double playerZCm, double surfaceZCm,
+                 float metresPerRadius, const TerrainSnapshot& terrain, const Config& cfg) {
     if (!terrain.valid || terrain.heights == nullptr) {
         return;
     }
@@ -74,6 +75,7 @@ void drawTerrain(Painter& painter, float cx, float cy, float radius, double head
     const double c = std::cos(heading);
     const double s = std::sin(heading);
     const float band = cfg.terrainBandMetres;
+    const bool warn = cfg.showCeilingWarn && cfg.ceilingWarnMetres > 0.0f;
 
     const int blocks = static_cast<int>(std::ceil(radius / kBlockPx));
 
@@ -90,6 +92,7 @@ void drawTerrain(Painter& painter, float cx, float cy, float radius, double head
         float runX0 = 0.0f;
         int runBlocks = 0;
         float runDepthSum = 0.0f;
+        bool runCeiling = false;
 
         for (int bx = -blocks; bx <= blocks; ++bx) {
             const float x0 = static_cast<float>(bx) * kBlockPx;
@@ -100,6 +103,7 @@ void drawTerrain(Painter& painter, float cx, float cy, float radius, double head
 
             int thisBand = -1;
             float thisDepth = 0.0f;
+            bool thisCeiling = false;
             if (inDisc && bx < blocks) {
                 // Disc offset -> world offset. Forward is screen -Y and
                 // starboard is screen +X, so `ahead` carries the negation.
@@ -114,10 +118,15 @@ void drawTerrain(Painter& painter, float cx, float cy, float radius, double head
                 if (!std::isnan(height)) {
                     thisDepth = static_cast<float>((surfaceZCm - height) / 100.0);
                     thisBand = depthBand(thisDepth, band);
+                    // A block with terrain above the player is a different kind
+                    // of fact from a block without, so it cannot share a run:
+                    // merging them would spread the tint across the boundary
+                    // and move the edge of the overhang on screen.
+                    thisCeiling = warn && ceilingOverhead(height, playerZCm, cfg.ceilingWarnMetres);
                 }
             }
 
-            if (thisBand >= 0 && thisBand == runBand) {
+            if (thisBand >= 0 && thisBand == runBand && thisCeiling == runCeiling) {
                 ++runBlocks;
                 runDepthSum += thisDepth;
                 continue;
@@ -130,7 +139,13 @@ void drawTerrain(Painter& painter, float cx, float cy, float radius, double head
                 // depth of its first block: a ten-block run across a slope
                 // would otherwise be painted as if it were flat at one end.
                 const float depth = runBlocks > 0 ? runDepthSum / runBlocks : 0.0f;
-                const ImU32 colour = depthColour(depth, cfg.terrainOpacity);
+                ImU32 colour = depthColour(depth, cfg.terrainOpacity);
+                if (runCeiling) {
+                    // Tinted, not replaced: the bathymetry under an overhang is
+                    // still the best guess at what is down there, and covering
+                    // it would hide the depth the player is trying to read.
+                    colour = tintTowards(colour, cfg.colCeilingWarn, cfg.ceilingWarnTint);
+                }
 
                 const float cornersX[4] = {rx0, rx1, rx1, rx0};
                 const float cornersY[4] = {y0, y0, y1, y1};
@@ -171,6 +186,7 @@ void drawTerrain(Painter& painter, float cx, float cy, float radius, double head
             runX0 = x0;
             runBlocks = thisBand >= 0 ? 1 : 0;
             runDepthSum = thisBand >= 0 ? thisDepth : 0.0f;
+            runCeiling = thisCeiling;
         }
     }
 }

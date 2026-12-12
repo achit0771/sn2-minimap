@@ -130,7 +130,8 @@ const char* const kKnownKeys[] = {
     "showDepth",   "showHeading",   "showBeacons", "showVehicles", "showBases",    "markerDotMin",
     "markerDotMax", "markerLabelMetres", "clampMarkersToRim", "readoutScale",
     "readoutMinSize", "readoutMaxSize", "readoutGap", "showTerrain", "terrainOpacity",
-    "terrainBandMetres", "colBackground", "colBorder",
+    "terrainBandMetres", "showCeilingWarn", "ceilingWarnMetres", "ceilingWarnTint",
+    "colCeilingWarn", "colBackground", "colBorder",
     "colGrid",     "colRing",       "colPlayer",    "colNorth",     "colText",
     "colBeacon",   "colVehicle",    "colBase",      "colMarkerText",
     "bigMapShowPoints", "bigMapMaxLabels", "bigMapShowUserMarks", "bigMapMarkHitPx",
@@ -182,6 +183,9 @@ void applyDocument(const JsonObject& obj, Config* cfg, bool isReload) {
     takeBool(obj, "showTerrain", &cfg->showTerrain);
     takeFloat(obj, "terrainOpacity", 0.0f, 1.0f, &cfg->terrainOpacity);
     takeFloat(obj, "terrainBandMetres", 1.0f, 200.0f, &cfg->terrainBandMetres);
+    takeBool(obj, "showCeilingWarn", &cfg->showCeilingWarn);
+    takeFloat(obj, "ceilingWarnMetres", 0.0f, 500.0f, &cfg->ceilingWarnMetres);
+    takeFloat(obj, "ceilingWarnTint", 0.0f, 1.0f, &cfg->ceilingWarnTint);
     takeBool(obj, "showBeacons", &cfg->showBeacons);
     takeBool(obj, "showVehicles", &cfg->showVehicles);
     takeBool(obj, "showBases", &cfg->showBases);
@@ -207,6 +211,7 @@ void applyDocument(const JsonObject& obj, Config* cfg, bool isReload) {
     takeColour(obj, "colVehicle", &cfg->colVehicle);
     takeColour(obj, "colBase", &cfg->colBase);
     takeColour(obj, "colMarkerText", &cfg->colMarkerText);
+    takeColour(obj, "colCeilingWarn", &cfg->colCeilingWarn);
 
     // The big map's own keys. They were missing from this function until user
     // marks needed them, so the two that shipped in v0.4.0 (bigMapShowPoints and
@@ -330,6 +335,13 @@ void writeTemplate(const Config& c) {
     appendFloat(&s, "terrainOpacity", c.terrainOpacity);
     s += "  // Depth bands in metres: the step at which the shading changes colour.\n";
     appendFloat(&s, "terrainBandMetres", c.terrainBandMetres);
+    s += "  // Tint blocks whose terrain is above you: the disc can only draw the\n";
+    s += "  // topmost surface, so an overhang would otherwise look like open water.\n";
+    appendFlag(&s, "showCeilingWarn", c.showCeilingWarn);
+    s += "  // How many metres above you counts as overhead.\n";
+    appendFloat(&s, "ceilingWarnMetres", c.ceilingWarnMetres);
+    s += "  // How strongly the warning colour mixes into the depth colour (0..1).\n";
+    appendFloat(&s, "ceilingWarnTint", c.ceilingWarnTint);
 
     s += "\n  // Fullscreen map (M).\n";
     appendFlag(&s, "bigMapShowPoints", c.bigMapShowPoints);
@@ -355,6 +367,7 @@ void writeTemplate(const Config& c) {
     appendColour(&s, "colVehicle", c.colVehicle);
     appendColour(&s, "colBase", c.colBase);
     appendColour(&s, "colMarkerText", c.colMarkerText);
+    appendColour(&s, "colCeilingWarn", c.colCeilingWarn);
 
     // A trailing comma in the template is accepted by the reader on purpose, and
     // it means the last section can be extended without touching the line before.
