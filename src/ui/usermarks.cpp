@@ -33,8 +33,8 @@
 namespace sn2mm {
 
 const char* const kUserMarkLabel[kUserMarkLabelCount] = {
-    "mark",   "base",     "wreck",  "cave",     "resource", "danger",
-    "entrance", "leviathan", "lifepod", "biome",  "route",    "note",
+    "标记", "基地", "残骸", "洞穴", "资源", "危险",
+    "入口", "利维坦", "救生舱", "生态区", "路线", "备注",
 };
 
 const uint32_t kUserMarkColour[kUserMarkColourCount] = {

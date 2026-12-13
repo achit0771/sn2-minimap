@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "offsets.h"
+#include "render/cjkfont.h"
 #include "ui/gamewindow.h"
 #include "util/log.h"
 #include "util/symbols.h"
@@ -248,6 +249,79 @@ void Painter::textSized(float x, float y, ImU32 col, const char* text, float siz
     *fontSizeField = size;
     addText_(drawList_, ImVec2{x, y}, col, text, nullptr);
     *fontSizeField = previous;
+}
+
+namespace {
+
+// Turns one glyph's 1bpp bitmap into filled rectangles. A horizontal run of set
+// bits becomes one rectangle, which is what keeps the geometry count sane: a
+// 16 px CJK glyph is a dense block, and one rectangle per pixel would be 150+
+// vertices per character.
+struct RunContext {
+    Painter* painter;
+    ImU32 colour;
+};
+
+// x/y arrive as the absolute top-left of the glyph's black box, so the runs are
+// offsets from there.
+void emitGlyph(void* user, const CjkGlyph& glyph, float x, float y) {
+    auto* ctx = static_cast<RunContext*>(user);
+    for (int row = 0; row < glyph.height; ++row) {
+        const uint8_t* line = glyph.bits + row * glyph.stride;
+        const float py = y + static_cast<float>(row);
+        int col = 0;
+        while (col < glyph.width) {
+            // Skip to the next set bit.
+            while (col < glyph.width && (line[col >> 3] & (0x80u >> (col & 7))) == 0) {
+                ++col;
+            }
+            if (col >= glyph.width) {
+                break;
+            }
+            const int start = col;
+            while (col < glyph.width && (line[col >> 3] & (0x80u >> (col & 7))) != 0) {
+                ++col;
+            }
+            ctx->painter->rectFilled(x + static_cast<float>(start), py,
+                                     x + static_cast<float>(col), py + 1.0f, ctx->colour);
+        }
+    }
+}
+
+}  // namespace
+
+// A string with no bytes above 0x7F cannot need a CJK glyph, and the game's own
+// font draws it better than a bilevel GDI bitmap can: antialiased, kerned, and
+// in one draw command instead of one rectangle per run of pixels. The map's
+// point labels are all ASCII, so routing them through GDI would have made them
+// both uglier and several times more expensive for no reason.
+bool needsCjk(const char* utf8) {
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8); *p != 0; ++p) {
+        if (*p >= 0x80) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Painter::textCjk(float x, float y, ImU32 col, const char* utf8, float size) {
+    if (!ready() || utf8 == nullptr || *utf8 == '\0') {
+        return;
+    }
+    if (!needsCjk(utf8)) {
+        textSized(x, y, col, utf8, size);
+        return;
+    }
+    RunContext ctx{this, col};
+    cjkWalkGlyphs(utf8, size, x, y, &emitGlyph, &ctx);
+}
+
+float Painter::textCjkWidth(const char* utf8, float size) const {
+    if (utf8 == nullptr || !needsCjk(utf8)) {
+        const float base = baseTextSize_;
+        return base > 0.0f ? textWidth(utf8) * (size / base) : 0.0f;
+    }
+    return cjkTextWidth(utf8, size);
 }
 
 void Painter::textSizedBold(float x, float y, ImU32 col, const char* text, float size) {

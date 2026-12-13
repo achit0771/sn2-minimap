@@ -516,6 +516,55 @@ int main() {
             std::printf("FAIL %-46s empty snapshot reported a target\n", "no markers");
             ++g_failures;
         }
+
+        // The strip honours the same layer switches as the map. A teammate sits
+        // 10 m away here, closer than the 30 m base: with its layer off the line
+        // must skip it and name the base, or it points at something the player
+        // cannot see anywhere on the map.
+        sn2mm::Marker withMate[4];
+        withMate[0] = markers[0];
+        withMate[1] = markers[1];
+        withMate[2] = markers[2];
+        withMate[3].location = {0.0, -1000.0, 0.0};
+        withMate[3].kind = sn2mm::MarkerKind::Teammate;
+
+        sn2mm::MarkerKindFilter all;
+        const sn2mm::BearingReadout unfiltered =
+            sn2mm::nearestMarkerReadout(withMate, 4, 0.0, 0.0, &all);
+        if (unfiltered.markerIndex != 3) {
+            std::printf("FAIL %-46s got %d  want 3\n", "teammate is nearest when shown",
+                        unfiltered.markerIndex);
+            ++g_failures;
+        }
+
+        sn2mm::MarkerKindFilter noMates;
+        noMates.show[static_cast<int>(sn2mm::MarkerKind::Teammate)] = false;
+        const sn2mm::BearingReadout hidden =
+            sn2mm::nearestMarkerReadout(withMate, 4, 0.0, 0.0, &noMates);
+        if (hidden.markerIndex != 1) {
+            std::printf("FAIL %-46s got %d  want 1\n", "a hidden layer is not the nearest",
+                        hidden.markerIndex);
+            ++g_failures;
+        }
+
+        // Hiding every layer leaves nothing to report, which is a different
+        // answer from "nothing is in range" only to the eye - both draw the
+        // same line - so it must not fall through to an unfiltered result.
+        sn2mm::MarkerKindFilter none;
+        for (int i = 0; i < sn2mm::kMarkerKindCount; ++i) {
+            none.show[i] = false;
+        }
+        if (sn2mm::nearestMarkerReadout(withMate, 4, 0.0, 0.0, &none).valid) {
+            std::printf("FAIL %-46s every layer off still reported a target\n",
+                        "all layers hidden");
+            ++g_failures;
+        }
+
+        // A kind added in a future build must not be silently filtered out by a
+        // table that predates it.
+        checkNear("unknown kind passes the filter",
+                  sn2mm::MarkerKindFilter().allows(static_cast<sn2mm::MarkerKind>(42)) ? 1.0 : 0.0,
+                  1.0, 1e-9);
     }
 
     // A user mark readout is the same arithmetic, and is what the strip shows
@@ -526,6 +575,81 @@ int main() {
         checkNear("own mark bearing", own.bearingDeg, 0.0, 1e-6);
         if (own.markerIndex != -1) {
             std::printf("FAIL %-46s own mark claimed a snapshot index\n", "own mark index");
+            ++g_failures;
+        }
+    }
+
+    // --- segment clipping --------------------------------------------------
+    // The trail is kilometres long on a disc a few hundred metres across, so
+    // every segment that matters is clipped. A clip that returns the wrong
+    // endpoints draws a line that starts at the rim but ends somewhere else,
+    // which looks like a marker trail pointing at nothing.
+    {
+        float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+
+        // Fully inside: unchanged.
+        if (!sn2mm::clipSegmentToDisc(-10.0, 0.0, 10.0, 0.0, 100.0, &x0, &y0, &x1, &y1)) {
+            std::printf("FAIL %-46s inside segment was dropped\n", "clip inside");
+            ++g_failures;
+        }
+        checkNear("clip inside x0", x0, -10.0, 1e-4);
+        checkNear("clip inside x1", x1, 10.0, 1e-4);
+
+        // Straddling: both ends pulled onto the rim, at radius 100.
+        if (!sn2mm::clipSegmentToDisc(-200.0, 0.0, 200.0, 0.0, 100.0, &x0, &y0, &x1, &y1)) {
+            std::printf("FAIL %-46s straddling segment was dropped\n", "clip straddle");
+            ++g_failures;
+        }
+        checkNear("clip straddle x0", x0, -100.0, 1e-3);
+        checkNear("clip straddle x1", x1, 100.0, 1e-3);
+        checkNear("clip straddle y0", y0, 0.0, 1e-3);
+
+        // Entirely outside, no crossing: dropped.
+        if (sn2mm::clipSegmentToDisc(200.0, 200.0, 300.0, 300.0, 100.0, &x0, &y0, &x1, &y1)) {
+            std::printf("FAIL %-46s far segment was kept\n", "clip far");
+            ++g_failures;
+        }
+
+        // One end inside, one outside: the outside end is the only one moved.
+        if (!sn2mm::clipSegmentToDisc(0.0, 0.0, 400.0, 0.0, 100.0, &x0, &y0, &x1, &y1)) {
+            std::printf("FAIL %-46s half-out segment was dropped\n", "clip half out");
+            ++g_failures;
+        }
+        checkNear("clip half out x0", x0, 0.0, 1e-3);
+        checkNear("clip half out x1", x1, 100.0, 1e-3);
+
+        // A chord that misses the centre: the crossings are not at +/- radius.
+        if (!sn2mm::clipSegmentToDisc(-200.0, 50.0, 200.0, 50.0, 100.0, &x0, &y0, &x1, &y1)) {
+            std::printf("FAIL %-46s chord was dropped\n", "clip chord");
+            ++g_failures;
+        }
+        checkNear("clip chord x0", x0, -86.6025, 1e-3);
+        checkNear("clip chord x1", x1, 86.6025, 1e-3);
+        checkNear("clip chord y", y0, 50.0, 1e-3);
+    }
+
+    // The big map clips to a rectangle instead, because its view is one.
+    {
+        float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+        if (!sn2mm::clipSegmentToRect(-50.0, 50.0, 150.0, 50.0, 0.0, 0.0, 100.0, 100.0, &x0, &y0,
+                                      &x1, &y1)) {
+            std::printf("FAIL %-46s straddling segment was dropped\n", "rect straddle");
+            ++g_failures;
+        }
+        checkNear("rect straddle x0", x0, 0.0, 1e-4);
+        checkNear("rect straddle x1", x1, 100.0, 1e-4);
+
+        if (sn2mm::clipSegmentToRect(-50.0, -50.0, -10.0, -10.0, 0.0, 0.0, 100.0, 100.0, &x0, &y0,
+                                     &x1, &y1)) {
+            std::printf("FAIL %-46s outside segment was kept\n", "rect outside");
+            ++g_failures;
+        }
+
+        // A segment parallel to an edge and outside the slab must be dropped,
+        // not divided by zero.
+        if (sn2mm::clipSegmentToRect(-50.0, -5.0, 150.0, -5.0, 0.0, 0.0, 100.0, 100.0, &x0, &y0,
+                                     &x1, &y1)) {
+            std::printf("FAIL %-46s parallel-outside segment was kept\n", "rect parallel");
             ++g_failures;
         }
     }

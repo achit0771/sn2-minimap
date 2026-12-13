@@ -30,11 +30,25 @@ struct BearingReadout {
     MarkerKind kind = MarkerKind::Beacon;
 };
 
+// Which kinds the caller is currently drawing. The readout has to honour the
+// same switches as the map, or the status line can point at a marker the player
+// cannot see - a teammate is exactly that case, because its layer defaults to
+// off.
+struct MarkerKindFilter {
+    bool show[kMarkerKindCount] = {true, true, true, true};
+
+    bool allows(MarkerKind kind) const {
+        const int i = static_cast<int>(kind);
+        return i < 0 || i >= kMarkerKindCount ? true : show[i];
+    }
+};
+
 // Nearest marker of any kind. Distances are recomputed from the origin rather
 // than read from Marker::distanceMetres: that field was measured when the scan
 // ran, and the player has moved since.
 inline BearingReadout nearestMarkerReadout(const Marker* markers, int count, double fromXCm,
-                                           double fromYCm) {
+                                           double fromYCm,
+                                           const MarkerKindFilter* filter = nullptr) {
     BearingReadout out;
     if (markers == nullptr || count <= 0) {
         return out;
@@ -42,6 +56,9 @@ inline BearingReadout nearestMarkerReadout(const Marker* markers, int count, dou
     double bestSquared = 0.0;
     int bestIndex = -1;
     for (int i = 0; i < count; ++i) {
+        if (filter != nullptr && !filter->allows(markers[i].kind)) {
+            continue;
+        }
         const double dx = markers[i].location.X - fromXCm;
         const double dy = markers[i].location.Y - fromYCm;
         const double squared = dx * dx + dy * dy;
@@ -81,11 +98,13 @@ inline BearingReadout pointReadout(double fromXCm, double fromYCm, double toXCm,
 inline const char* markerKindName(MarkerKind kind) {
     switch (kind) {
         case MarkerKind::Beacon:
-            return "beacon";
+            return "信标";
         case MarkerKind::Vehicle:
-            return "vehicle";
+            return "载具";
         case MarkerKind::Base:
-            return "base";
+            return "基地";
+        case MarkerKind::Teammate:
+            return "队友";
     }
     return "marker";
 }

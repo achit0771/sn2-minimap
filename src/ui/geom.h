@@ -209,4 +209,132 @@ inline bool insideDisc(double px, double py, double radiusPx) {
     return px * px + py * py <= limit * limit;
 }
 
+// Clips the segment (x0,y0)->(x1,y1) to the disc at the origin of radius
+// `radiusPx`. Returns false when no part of it is inside.
+//
+// The trail needs this because the disc covers a few hundred metres and the
+// trail is kilometres long: without clipping, a line from a point behind the
+// player to a point ahead is drawn straight across the disc from rim to rim, and
+// the two ends are off the circle entirely - so the segment reads as a line that
+// starts and stops at the border for no reason. Clipping at the rim is also what
+// makes the "in front of me" half of the trail legible.
+//
+// Standard Liang-Barsky against a circle, solved as a quadratic: the segment is
+// P(t) = A + t*(B-A), and |P(t)|^2 = r^2 is a quadratic in t.
+inline bool clipSegmentToDisc(double x0, double y0, double x1, double y1, double radiusPx,
+                              float* outX0, float* outY0, float* outX1, float* outY1) {
+    if (radiusPx <= 0.0) {
+        return false;
+    }
+    const double r2 = radiusPx * radiusPx;
+    const double d0 = x0 * x0 + y0 * y0;
+    const double d1 = x1 * x1 + y1 * y1;
+    const bool in0 = d0 <= r2;
+    const bool in1 = d1 <= r2;
+    if (in0 && in1) {
+        *outX0 = static_cast<float>(x0);
+        *outY0 = static_cast<float>(y0);
+        *outX1 = static_cast<float>(x1);
+        *outY1 = static_cast<float>(y1);
+        return true;
+    }
+
+    const double dx = x1 - x0;
+    const double dy = y1 - y0;
+    // a t^2 + b t + c = 0
+    const double a = dx * dx + dy * dy;
+    if (a < 1e-12) {
+        return false;  // degenerate: a point outside the disc
+    }
+    const double b = 2.0 * (x0 * dx + y0 * dy);
+    const double c = d0 - r2;
+    const double disc = b * b - 4.0 * a * c;
+    if (disc < 0.0) {
+        return false;  // the line misses the disc entirely
+    }
+    const double root = std::sqrt(disc);
+    // The two crossings, ordered. t0 <= t1.
+    double t0 = (-b - root) / (2.0 * a);
+    double t1 = (-b + root) / (2.0 * a);
+
+    // Narrow to the part that is both inside the disc and on the segment.
+    if (in0) {
+        t0 = 0.0;
+    }
+    if (in1) {
+        t1 = 1.0;
+    }
+    if (t0 < 0.0) {
+        t0 = 0.0;
+    }
+    if (t1 > 1.0) {
+        t1 = 1.0;
+    }
+    if (t0 > t1) {
+        return false;
+    }
+
+    *outX0 = static_cast<float>(x0 + dx * t0);
+    *outY0 = static_cast<float>(y0 + dy * t0);
+    *outX1 = static_cast<float>(x0 + dx * t1);
+    *outY1 = static_cast<float>(y0 + dy * t1);
+    return true;
+}
+
+// Clips the segment to an axis-aligned rectangle. Returns false when none of it
+// is inside.
+//
+// The big map needs this rather than clipSegmentToDisc: its view is a rectangle,
+// and the trail on it is drawn against a basemap whose edge is the panel. A
+// segment that starts off-panel and ends on it has to be cut at the panel edge,
+// or the line runs into the status strip and across the frame's border.
+//
+// Liang-Barsky with the four half-planes; no divisions by zero because a
+// zero-length axis is handled by the "parallel" branch.
+inline bool clipSegmentToRect(double x0, double y0, double x1, double y1, double minX, double minY,
+                              double maxX, double maxY, float* outX0, float* outY0, float* outX1,
+                              float* outY1) {
+    double t0 = 0.0;
+    double t1 = 1.0;
+    const double dx = x1 - x0;
+    const double dy = y1 - y0;
+
+    // p is the direction against each boundary, q the distance to it.
+    const double p[4] = {-dx, dx, -dy, dy};
+    const double q[4] = {x0 - minX, maxX - x0, y0 - minY, maxY - y0};
+    for (int i = 0; i < 4; ++i) {
+        if (p[i] == 0.0) {
+            // Parallel to this boundary: inside the slab or not at all.
+            if (q[i] < 0.0) {
+                return false;
+            }
+            continue;
+        }
+        const double t = q[i] / p[i];
+        if (p[i] < 0.0) {
+            if (t > t1) {
+                return false;
+            }
+            if (t > t0) {
+                t0 = t;
+            }
+        } else {
+            if (t < t0) {
+                return false;
+            }
+            if (t < t1) {
+                t1 = t;
+            }
+        }
+    }
+    if (t0 > t1) {
+        return false;
+    }
+    *outX0 = static_cast<float>(x0 + dx * t0);
+    *outY0 = static_cast<float>(y0 + dy * t0);
+    *outX1 = static_cast<float>(x0 + dx * t1);
+    *outY1 = static_cast<float>(y0 + dy * t1);
+    return true;
+}
+
 }  // namespace sn2mm

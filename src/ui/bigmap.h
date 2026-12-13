@@ -15,6 +15,7 @@
 #include "render/draw.h"
 #include "ui/config.h"
 #include "ui/input.h"
+#include "ui/trail.h"
 
 namespace sn2mm {
 
@@ -86,7 +87,7 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player);
 // snapshot is the game thread's answer from this frame, so the strip and the
 // disc never disagree about where a beacon is.
 void bigMapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers,
-                const Config& cfg);
+                const TrailSnapshot& trail, const Config& cfg);
 
 // The on-screen rectangle the map occupies, in client pixels. Published to the
 // input hook so a drag on the map does not also turn the camera - the same deal

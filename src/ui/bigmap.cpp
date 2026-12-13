@@ -328,6 +328,52 @@ void drawBasemap(Painter& p, const Panel& panel, double centreX, double centreY,
 }
 
 // A marker dot plus, when the view is close enough, its name.
+// The player's recent track, over the basemap and under every point.
+//
+// Unlike the disc, this map has no clipping circle: the trail is clipped to the
+// panel rectangle, which is also the basemap's own extent, so the line stops at
+// the frame instead of running into the status strip.
+//
+// The colour is deliberately the same as the disc's and deliberately not fully
+// opaque: over the basemap a solid line hides the terrain it crosses, and the
+// terrain is the reason the map exists.
+void drawTrail(Painter& p, const Panel& panel, const PlayerState& player, const TrailSnapshot& trail,
+               double centreX, double centreY, double metresPerPixel, const Config& cfg) {
+    if (!cfg.showTrail || !cfg.trailOnBigMap || trail.count < 2 || !player.valid) {
+        return;
+    }
+    if (metresPerPixel <= 0.0) {
+        return;
+    }
+
+    ImVec2 previous;
+    bool havePrevious = false;
+    for (int i = 0; i < trail.count; ++i) {
+        const TrailPoint& pt = trail.points[i];
+        float sx = 0.0f;
+        float sy = 0.0f;
+        worldToScreenImpl(pt.xCm, pt.yCm, centreX, centreY, metresPerPixel, panel, &sx, &sy);
+        const ImVec2 current = ImVec2(sx, sy);
+        if (!havePrevious) {
+            previous = current;
+            havePrevious = true;
+            continue;
+        }
+        float x0 = 0.0f;
+        float y0 = 0.0f;
+        float x1 = 0.0f;
+        float y1 = 0.0f;
+        if (clipSegmentToRect(static_cast<double>(previous.x), static_cast<double>(previous.y),
+                              static_cast<double>(current.x), static_cast<double>(current.y),
+                              static_cast<double>(panel.x0), static_cast<double>(panel.y0),
+                              static_cast<double>(panel.x1), static_cast<double>(panel.y1), &x0,
+                              &y0, &x1, &y1)) {
+            p.line(x0, y0, x1, y1, cfg.colTrail, 2.0f);
+        }
+        previous = current;
+    }
+}
+
 void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centreY,
                     double metresPerPixel, const Config& cfg) {
     if (!cfg.bigMapShowPoints) {
@@ -358,7 +404,7 @@ void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centr
         p.circle(sx, sy, 3.0f, 0xC0000000u, 1.0f);
 
         if (label && drawn < cfg.bigMapMaxLabels) {
-            p.textSized(sx + 5.0f, sy - size * 0.5f, 0xFFE8E8E8u, point.name.c_str(), size);
+            p.textCjk(sx + 5.0f, sy - size * 0.5f, 0xFFE8E8E8u, point.name.c_str(), size);
             ++drawn;
         }
     }
@@ -407,7 +453,7 @@ void drawUserMarks(Painter& p, const Panel& panel, double centreX, double centre
             const char* name = kUserMarkLabel[mark.label < kUserMarkLabelCount
                                                   ? mark.label
                                                   : (kUserMarkLabelCount - 1)];
-            p.textSized(sx + kUserMarkDotPx + 3.0f, sy - size * 0.5f, colour, name, size);
+            p.textCjk(sx + kUserMarkDotPx + 3.0f, sy - size * 0.5f, colour, name, size);
         }
     }
 }
@@ -470,8 +516,16 @@ void drawBearing(Painter& p, const Panel& panel, const PlayerState& player,
         const UserMark& mark = store.at(g_state.selected);
         readout = pointReadout(player.location.X, player.location.Y, mark.xCm, mark.yCm);
     } else {
+        // The line must not point at a layer the map is not drawing. Teammates
+        // default to off, so without this the strip could read "teammate 120 m"
+        // while nothing is on the map at 120 m.
+        MarkerKindFilter filter;
+        filter.show[static_cast<int>(MarkerKind::Beacon)] = cfg.showBeacons;
+        filter.show[static_cast<int>(MarkerKind::Vehicle)] = cfg.showVehicles;
+        filter.show[static_cast<int>(MarkerKind::Base)] = cfg.showBases;
+        filter.show[static_cast<int>(MarkerKind::Teammate)] = cfg.showTeammates;
         readout = nearestMarkerReadout(markers.markers, markers.count, player.location.X,
-                                       player.location.Y);
+                                       player.location.Y, &filter);
     }
 
     const float size = p.baseTextSize() * 1.2f;
@@ -479,8 +533,8 @@ void drawBearing(Painter& p, const Panel& panel, const PlayerState& player,
     if (!readout.valid) {
         // Worth saying rather than leaving the line blank: an empty line reads as
         // "the feature is broken", and the honest state is "nothing is scanned".
-        std::snprintf(line, sizeof(line), "no beacons, vehicles or bases in range");
-        p.textSized(panel.x0 + 12.0f, panel.y0 + 10.0f, cfg.colMarkerText, line, size);
+        std::snprintf(line, sizeof(line), "附近没有信标、载具或基地");
+        p.textCjk(panel.x0 + 12.0f, panel.y0 + 10.0f, cfg.colMarkerText, line, size);
         return;
     }
 
@@ -489,13 +543,13 @@ void drawBearing(Painter& p, const Panel& panel, const PlayerState& player,
         const UserMark& mark = store.at(g_state.selected);
         const int labelIndex =
             mark.label < kUserMarkLabelCount ? mark.label : (kUserMarkLabelCount - 1);
-        std::snprintf(line, sizeof(line), "%s   %03d %s   %.0f m", kUserMarkLabel[labelIndex],
+        std::snprintf(line, sizeof(line), "%s   %03d %s   %.0f 米", kUserMarkLabel[labelIndex],
                       bearing, compassPoint(readout.bearingDeg), readout.distanceMetres);
     } else {
-        std::snprintf(line, sizeof(line), "%s   %03d %s   %.0f m", markerKindName(readout.kind),
+        std::snprintf(line, sizeof(line), "%s   %03d %s   %.0f 米", markerKindName(readout.kind),
                       bearing, compassPoint(readout.bearingDeg), readout.distanceMetres);
     }
-    p.textSized(panel.x0 + 12.0f, panel.y0 + 10.0f, cfg.colText, line, size);
+    p.textCjk(panel.x0 + 12.0f, panel.y0 + 10.0f, cfg.colText, line, size);
 }
 
 void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, double centreX,
@@ -516,21 +570,21 @@ void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, doubl
     char line[224];
     const double spanM = (panel.x1 - panel.x0) * metresPerPixel;
     std::snprintf(line, sizeof(line),
-                  "M  close     wheel  zoom     drag  pan     C  centre on me     click  drop a mark"
-                  "     %.0f m across",
+                  "M  关闭     滚轮  缩放     拖拽  平移     C  回到我    点击  插标记"
+                  "     横向 %.0f 米",
                   spanM);
-    p.textSized(panel.x0 + 12.0f, panel.y1 - strip + 6.0f, cfg.colText, line, size);
+    p.textCjk(panel.x0 + 12.0f, panel.y1 - strip + 6.0f, cfg.colText, line, size);
 
     if (player.valid) {
         // The save name is on this line because it is the one fact about the marks
         // that cannot be seen on the map: a mark written to the wrong save looks
         // exactly like a mark that saved correctly until the save is reloaded.
         char where[160];
-        std::snprintf(where, sizeof(where), "X %.0f  Y %.0f   %s   save %s", centreX / 100.0,
-                      centreY / 100.0, g_state.followPlayer ? "following" : "panned",
+        std::snprintf(where, sizeof(where), "X %.0f  Y %.0f   %s   存档 %s", centreX / 100.0,
+                      centreY / 100.0, g_state.followPlayer ? "跟随" : "手动",
                       store.saveId());
-        const float w = p.textWidth(where) * (size / p.baseTextSize());
-        p.textSized(panel.x1 - 12.0f - w, panel.y1 - strip + 6.0f, cfg.colText, where, size);
+        const float w = p.textCjkWidth(where, size);
+        p.textCjk(panel.x1 - 12.0f - w, panel.y1 - strip + 6.0f, cfg.colText, where, size);
     }
 
     if (haveSelection) {
@@ -542,11 +596,10 @@ void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, doubl
         formatColourHex(kUserMarkColour[colourIndex], hex, static_cast<int>(sizeof(hex)));
         char edit[224];
         std::snprintf(edit, sizeof(edit),
-                      "#%d  %s  %s     R  rename     F  recolour     Delete  remove     Esc  done"
-                      "     %d mark%s",
-                      g_state.selected, kUserMarkLabel[labelIndex], hex, store.count(),
-                      store.count() == 1 ? "" : "s");
-        p.textSized(panel.x0 + 12.0f, panel.y1 - strip + lineHeight + 6.0f, cfg.colText, edit, size);
+                      "#%d  %s  %s     R  改名     F  换色     Delete  删除     Esc  完成"
+                      "     共 %d 个标记",
+                      g_state.selected, kUserMarkLabel[labelIndex], hex, store.count());
+        p.textCjk(panel.x0 + 12.0f, panel.y1 - strip + lineHeight + 6.0f, cfg.colText, edit, size);
     }
 }
 
@@ -658,7 +711,7 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
 }
 
 void bigMapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers,
-                const Config& cfg) {
+                const TrailSnapshot& trail, const Config& cfg) {
     if (!g_state.open || !painter.ready()) {
         return;
     }
@@ -678,6 +731,7 @@ void bigMapDraw(Painter& painter, const PlayerState& player, const MarkerSnapsho
     }
 
     drawBasemap(painter, panel, centreX, centreY, g_state.metresPerPixel);
+    drawTrail(painter, panel, player, trail, centreX, centreY, g_state.metresPerPixel, cfg);
     drawWikiPoints(painter, panel, centreX, centreY, g_state.metresPerPixel, cfg);
     drawUserMarks(painter, panel, centreX, centreY, g_state.metresPerPixel, cfg);
     drawPlayer(painter, panel, player, centreX, centreY, g_state.metresPerPixel, cfg);

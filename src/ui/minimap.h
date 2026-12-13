@@ -6,6 +6,7 @@
 #include "game/terrain.h"
 #include "render/draw.h"
 #include "ui/config.h"
+#include "ui/trail.h"
 
 namespace sn2mm {
 
@@ -22,8 +23,11 @@ namespace sn2mm {
 // take effect on the next frame.
 // `terrain` is the most recent TerrainSampler snapshot; when it is not valid
 // (or showTerrain is off) the disc is drawn without bathymetry.
+// `trail` is the player's recent track, drawn between the terrain and the
+// markers: it is a memory of where you were, so it belongs under everything you
+// are being told to look at.
 void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers,
-                 const TerrainSnapshot& terrain, const Config& cfg);
+                 const TerrainSnapshot& terrain, const TrailSnapshot& trail, const Config& cfg);
 
 // Converts a client-pixel point into an offset from the player, in metres.
 //

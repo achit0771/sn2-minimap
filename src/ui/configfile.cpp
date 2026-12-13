@@ -127,16 +127,18 @@ int nearestZoomStop(float metres) {
 const char* const kKnownKeys[] = {
     "size",        "margin",        "opacity",      "visible",      "zoomMetres",
     "anchorRight", "showGrid",      "showRangeRings", "showNorthMarker", "showCoordinates",
-    "showDepth",   "showHeading",   "showBeacons", "showVehicles", "showBases",    "markerDotMin",
+    "showDepth",   "showHeading",   "showBeacons", "showVehicles", "showBases",    "showTeammates", "markerDotMin",
     "markerDotMax", "markerLabelMetres", "clampMarkersToRim", "readoutScale",
     "readoutMinSize", "readoutMaxSize", "readoutGap", "showTerrain", "terrainOpacity",
     "terrainBandMetres", "showCeilingWarn", "ceilingWarnMetres", "ceilingWarnTint",
     "colCeilingWarn", "colBackground", "colBorder",
     "colGrid",     "colRing",       "colPlayer",    "colNorth",     "colText",
-    "colBeacon",   "colVehicle",    "colBase",      "colMarkerText",
+    "colBeacon",   "colVehicle",    "colBase",      "colMarkerText", "colTeammate",
     "bigMapShowPoints", "bigMapMaxLabels", "bigMapShowUserMarks", "bigMapMarkHitPx",
     "bigMapShowBearing",
     "marksSaveId",
+    "showTrail", "trailMinutes", "trailSampleMetres", "trailOnDisc", "trailOnBigMap",
+    "colTrail",
 };
 
 void warnUnknownKeys(const JsonObject& obj) {
@@ -190,6 +192,7 @@ void applyDocument(const JsonObject& obj, Config* cfg, bool isReload) {
     takeBool(obj, "showBeacons", &cfg->showBeacons);
     takeBool(obj, "showVehicles", &cfg->showVehicles);
     takeBool(obj, "showBases", &cfg->showBases);
+    takeBool(obj, "showTeammates", &cfg->showTeammates);
     takeBool(obj, "clampMarkersToRim", &cfg->clampMarkersToRim);
 
     takeFloat(obj, "markerDotMin", 1.0f, 24.0f, &cfg->markerDotMin);
@@ -213,6 +216,7 @@ void applyDocument(const JsonObject& obj, Config* cfg, bool isReload) {
     takeColour(obj, "colBase", &cfg->colBase);
     takeColour(obj, "colMarkerText", &cfg->colMarkerText);
     takeColour(obj, "colCeilingWarn", &cfg->colCeilingWarn);
+    takeColour(obj, "colTeammate", &cfg->colTeammate);
 
     // The big map's own keys. They were missing from this function until user
     // marks needed them, so the two that shipped in v0.4.0 (bigMapShowPoints and
@@ -224,6 +228,13 @@ void applyDocument(const JsonObject& obj, Config* cfg, bool isReload) {
     takeFloat(obj, "bigMapMarkHitPx", 4.0f, 40.0f, &cfg->bigMapMarkHitPx);
     takeBool(obj, "bigMapShowBearing", &cfg->bigMapShowBearing);
     takeString(obj, "marksSaveId", cfg->marksSaveId, Config::kMarksSaveIdChars);
+
+    takeBool(obj, "showTrail", &cfg->showTrail);
+    takeFloat(obj, "trailMinutes", 0.0f, 120.0f, &cfg->trailMinutes);
+    takeFloat(obj, "trailSampleMetres", 0.0f, 50.0f, &cfg->trailSampleMetres);
+    takeBool(obj, "trailOnDisc", &cfg->trailOnDisc);
+    takeBool(obj, "trailOnBigMap", &cfg->trailOnBigMap);
+    takeColour(obj, "colTrail", &cfg->colTrail);
 
     // Cross-field repair. Each clamp above keeps a value inside its own sane
     // range, but two individually-valid values can still contradict each other
@@ -318,6 +329,7 @@ void writeTemplate(const Config& c) {
     appendFlag(&s, "showBeacons", c.showBeacons);
     appendFlag(&s, "showVehicles", c.showVehicles);
     appendFlag(&s, "showBases", c.showBases);
+    appendFlag(&s, "showTeammates", c.showTeammates);
     s += "  // Dot radius at 0 m and at the rim; distance labels inside this range.\n";
     appendFloat(&s, "markerDotMin", c.markerDotMin);
     appendFloat(&s, "markerDotMax", c.markerDotMax);
@@ -359,6 +371,14 @@ void writeTemplate(const Config& c) {
     s += "  // Pin it here if the marks end up under the wrong save.\n";
     appendString(&s, "marksSaveId", c.marksSaveId);
 
+    s += "\n  // Where you have been. Zero minutes turns the trail off.\n";
+    appendFlag(&s, "showTrail", c.showTrail);
+    appendFloat(&s, "trailMinutes", c.trailMinutes);
+    s += "  // Metres between recorded points.\n";
+    appendFloat(&s, "trailSampleMetres", c.trailSampleMetres);
+    appendFlag(&s, "trailOnDisc", c.trailOnDisc);
+    appendFlag(&s, "trailOnBigMap", c.trailOnBigMap);
+
     s += "\n  // Colours.\n";
     appendColour(&s, "colBackground", c.colBackground);
     appendColour(&s, "colBorder", c.colBorder);
@@ -372,6 +392,8 @@ void writeTemplate(const Config& c) {
     appendColour(&s, "colBase", c.colBase);
     appendColour(&s, "colMarkerText", c.colMarkerText);
     appendColour(&s, "colCeilingWarn", c.colCeilingWarn);
+    appendColour(&s, "colTrail", c.colTrail);
+    appendColour(&s, "colTeammate", c.colTeammate);
 
     // A trailing comma in the template is accepted by the reader on purpose, and
     // it means the last section can be extended without touching the line before.

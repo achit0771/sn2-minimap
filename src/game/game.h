@@ -49,6 +49,9 @@ public:
     // refresh() just validated, so callers can trust it for the rest of the
     // game-thread callback.
     void* world() const { return world_; }
+    // The local player's own pawn actor. Needed to tell "another player" apart
+    // from "me" when scanning for teammates - both are the same class.
+    const void* pawn() const { return pawn_; }
 
     // Look-input gate, applied in the next refresh(). While it is on, the game
     // ignores camera-look deltas, which is the only way to stop a drag that

@@ -28,12 +28,23 @@
 namespace sn2mm {
 
 enum class MarkerKind : uint8_t {
-    Beacon = 0,   // BP_Beacon_Scannable_C, scanner/narrative signals
-    Vehicle = 1,  // Tadpole / Trident / submersibles
-    Base = 2,     // one dot per base, clustered from its module actors
+    Beacon = 0,    // BP_Beacon_Scannable_C, scanner/narrative signals
+    Vehicle = 1,   // Tadpole / Trident / submersibles
+    Base = 2,      // one dot per base, clustered from its module actors
+    Teammate = 3,  // another player's character, in a multiplayer session
 };
 
-constexpr int kMarkerKindCount = 3;
+constexpr int kMarkerKindCount = 4;
+
+// "Is this actor the local player?" The only way to answer it is by identity: a
+// teammate is an ASN2PlayerCharacter exactly like the local pawn, so the class
+// name cannot tell them apart, and getting it wrong is silent in both
+// directions - the player's own dot sits on the arrow at 0 m, or every teammate
+// vanishes. It is a free function so the rule can be tested without a live
+// world.
+inline bool isLocalPlayerActor(const void* actor, const void* selfPawn) {
+    return selfPawn != nullptr && actor == selfPawn;
+}
 
 // Fixed capacity: a snapshot is published as one unit, so it has to have a
 // compile-time size. The disc only covers up to 400 m; anything near that is far
@@ -72,7 +83,12 @@ public:
 
     // Rescans if `nowMs` is far enough past the previous scan. Must be called
     // from the game thread: it reads the live object graph.
-    void tick(void* world, const FVector& playerLocation, double heading, uint64_t nowMs);
+    // `selfPawn` is the local player's own character actor. A teammate is an
+    // ASN2PlayerCharacter too, so the class name alone cannot tell "someone else"
+    // from "me" - without this the disc would draw a dot on the player's own
+    // position, permanently at 0 m.
+    void tick(void* world, const FVector& playerLocation, double heading, uint64_t nowMs,
+              const void* selfPawn = nullptr);
 
     // The most recently published scan. Before the first one completes,
     // count == 0 and markers == nullptr. Safe from the render thread: the game

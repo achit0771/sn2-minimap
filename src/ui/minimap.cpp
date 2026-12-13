@@ -103,16 +103,15 @@ void drawScaleLabel(Painter& p, const Layout& l, const Config& cfg) {
         return;  // no font yet
     }
     const float size = base * 1.15f;
-    const float scale = size / base;
     char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "%.0f m", static_cast<double>(cfg.rangeMetres()));
-    const float w = p.textWidth(buffer) * scale;
+    std::snprintf(buffer, sizeof(buffer), "%.0f 米", static_cast<double>(cfg.rangeMetres()));
+    const float w = p.textCjkWidth(buffer, size);
     // Just inside the rim, a little above the bottom edge - far enough in not to
     // collide with the border, far enough down not to sit on the crosshair.
     // colRing is far too faint for text (it is 31% alpha, meant to sit under
     // everything); the marker label colour is dim enough to stay secondary but
     // still readable over the backdrop.
-    p.textSized(l.cx - w * 0.5f, l.cy + l.radius * 0.74f, cfg.colMarkerText, buffer, size);
+    p.textCjk(l.cx - w * 0.5f, l.cy + l.radius * 0.74f, cfg.colMarkerText, buffer, size);
 }
 
 void drawPlayerArrow(Painter& p, const Layout& l, const Config& cfg) {
@@ -194,7 +193,6 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
         size = cfg.readoutMaxSize;
     }
     const float lineHeight = size + 4.0f;
-    const float scale = base > 0.0f ? size / base : 1.0f;
 
     // Build the lines first, then draw them: the block's left edge depends on
     // the widest line, which is only known once every enabled line exists.
@@ -206,9 +204,9 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
     int count = 0;
 
     if (cfg.showDepth) {
-        std::snprintf(storage[count], sizeof(storage[count]), "DEPTH %.0f m", player.depth);
+        std::snprintf(storage[count], sizeof(storage[count]), "深度 %.0f 米", player.depth);
         lines[count] = storage[count];
-        widths[count] = p.textWidth(storage[count]) * scale;
+        widths[count] = p.textCjkWidth(storage[count], size);
         ++count;
     }
     if (cfg.showHeading) {
@@ -217,10 +215,10 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
         // degrees *before* formatting, so a 359.7 degree heading prints as 000
         // and not as "360" with a dropped sector name.
         const int bearing = compassBearingInt(player.heading);
-        std::snprintf(storage[count], sizeof(storage[count]), "HDG %03d %s", bearing,
+        std::snprintf(storage[count], sizeof(storage[count]), "航向 %03d %s", bearing,
                       compassPoint(static_cast<double>(bearing)));
         lines[count] = storage[count];
-        widths[count] = p.textWidth(storage[count]) * scale;
+        widths[count] = p.textCjkWidth(storage[count], size);
         ++count;
     }
     if (cfg.showCoordinates) {
@@ -231,7 +229,7 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
                       player.location.X / 100.0, player.location.Y / 100.0,
                       player.location.Z / 100.0);
         lines[count] = storage[count];
-        widths[count] = p.textWidth(storage[count]) * scale;
+        widths[count] = p.textCjkWidth(storage[count], size);
         ++count;
     }
 
@@ -247,8 +245,7 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
         // Centred on the block's axis: see readoutCentreX. The widest line sits
         // on it exactly; the shorter ones are symmetric about it.
         const float x = centreX - widths[i] * 0.5f;
-        p.textSizedBold(x, l.cy + l.radius + cfg.readoutGap + lineHeight * i, cfg.colText, lines[i],
-                        size);
+        p.textCjk(x, l.cy + l.radius + cfg.readoutGap + lineHeight * i, cfg.colText, lines[i], size);
     }
 }
 
@@ -286,6 +283,77 @@ struct LabelSlot {
 // already claimed the space.
 constexpr int kMaxLabels = 24;
 
+// The player's recent track, under the markers.
+//
+// Drawn as segments rather than as one polyline: every segment is clipped to the
+// disc on its own, and a polyline would need the same clipping to produce a
+// second array of points anyway - with the added trap that a segment leaving and
+// re-entering the disc would be joined across the gap by a straight line that
+// never happened.
+//
+// The whole thing is skipped when nothing moved, which is the common case while
+// a player is reading the map: the snapshot is a copy of 2048 points and walking
+// it every frame to draw nothing would be the mod's most expensive no-op.
+void drawTrail(Painter& p, const Layout& l, const PlayerState& player, const TrailSnapshot& trail,
+               const Config& cfg) {
+    if (!cfg.showTrail || !cfg.trailOnDisc || trail.count < 2 || !player.valid) {
+        return;
+    }
+    const double rangeMetres = static_cast<double>(cfg.rangeMetres());
+    const double pxPerMetre = rangeMetres > 0.0 ? l.radius / rangeMetres : 0.0;
+    if (pxPerMetre <= 0.0) {
+        return;
+    }
+
+    const double heading = player.heading;
+    const double originX = player.location.X;
+    const double originY = player.location.Y;
+
+    // Project once per point, then walk the segments. Projecting inside the loop
+    // would redo the rotation for every shared endpoint, and the endpoints are
+    // shared by construction.
+    ImVec2 previous;
+    bool havePrevious = false;
+    for (int i = 0; i < trail.count; ++i) {
+        const TrailPoint& pt = trail.points[i];
+        const double dxMetres = (pt.xCm - originX) / 100.0;
+        const double dyMetres = (pt.yCm - originY) / 100.0;
+        float ux = 0.0f;
+        float uy = 0.0f;
+        worldToDisc(dxMetres, dyMetres, heading, pxPerMetre, &ux, &uy);
+        const ImVec2 current = ImVec2(ux, uy);
+        if (!havePrevious) {
+            previous = current;
+            havePrevious = true;
+            continue;
+        }
+
+        float x0 = 0.0f;
+        float y0 = 0.0f;
+        float x1 = 0.0f;
+        float y1 = 0.0f;
+        if (clipSegmentToDisc(static_cast<double>(previous.x), static_cast<double>(previous.y),
+                              static_cast<double>(current.x), static_cast<double>(current.y),
+                              static_cast<double>(l.radius), &x0, &y0, &x1, &y1)) {
+            p.line(l.cx + x0, l.cy + y0, l.cx + x1, l.cy + y1, cfg.colTrail, 2.0f);
+        }
+        previous = current;
+    }
+
+    // The newest point gets a dot: the line says "this is where you came from",
+    // and the dot says "this is the last place the trail saw you", which is
+    // different information when the player has swum off the end of it.
+    const TrailPoint& last = trail.points[trail.count - 1];
+    float lx = 0.0f;
+    float ly = 0.0f;
+    worldToDisc((last.xCm - originX) / 100.0, (last.yCm - originY) / 100.0, heading, pxPerMetre, &lx,
+                &ly);
+    if (insideDisc(static_cast<double>(lx), static_cast<double>(ly),
+                   static_cast<double>(l.radius))) {
+        p.circleFilled(l.cx + lx, l.cy + ly, 2.5f, cfg.colTrail);
+    }
+}
+
 void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double heading,
                  const Config& cfg) {
     if (snap.markers == nullptr || snap.count <= 0) {
@@ -314,6 +382,9 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
         }
         if (m.kind == MarkerKind::Base) {
             return cfg.colBase;
+        }
+        if (m.kind == MarkerKind::Teammate) {
+            return cfg.colTeammate;
         }
         return cfg.colBeacon;
     };
@@ -344,6 +415,9 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
             continue;
         }
         if (m.kind == MarkerKind::Base && !cfg.showBases) {
+            continue;
+        }
+        if (m.kind == MarkerKind::Teammate && !cfg.showTeammates) {
             continue;
         }
 
@@ -393,7 +467,7 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
             char buffer[16];
             std::snprintf(buffer, sizeof(buffer), "%dm",
                           static_cast<int>(m.distanceMetres + 0.5f));
-            const float w = p.textWidth(buffer) * (size / base);
+            const float w = p.textCjkWidth(buffer, size);
 
             LabelSlot& slot = labels[labelCount++];
             slot.x = x;
@@ -403,7 +477,7 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
             slot.halfWidth = w * 0.5f;
             slot.metres = m.distanceMetres;
             slot.colour = cfg.colMarkerText;
-            std::snprintf(slot.text, sizeof(slot.text), "%dm",
+            std::snprintf(slot.text, sizeof(slot.text), "%d米",
                           static_cast<int>(m.distanceMetres + 0.5f));
         }
     }
@@ -491,7 +565,7 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
             continue;  // no room left: a missing label beats one printed over another
         }
 
-        p.textSizedBold(slot.x - slot.halfWidth, top, slot.colour, slot.text, slot.size);
+        p.textCjk(slot.x - slot.halfWidth, top, slot.colour, slot.text, slot.size);
 
         placedTop[placedCount] = top;
         placedBottom[placedCount] = top + slot.size;
@@ -526,7 +600,7 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
 }  // namespace
 
 void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers,
-                 const TerrainSnapshot& terrain, const Config& cfg) {
+                 const TerrainSnapshot& terrain, const TrailSnapshot& trail, const Config& cfg) {
     if (!painter.ready() || !cfg.visible) {
         return;
     }
@@ -549,10 +623,15 @@ void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapsh
         // Keep the frame visible but obviously inert, so a missing world is
         // diagnosable at a glance instead of looking like a broken mod.
         const float size = painter.baseTextSize() * 1.2f;
-        const float w = painter.textWidth("no world") * (size / painter.baseTextSize());
-        painter.textSized(l.cx - w * 0.5f, l.cy - size * 0.5f, cfg.colText, "no world", size);
+        const float w = painter.textCjkWidth("无世界", size);
+        painter.textCjk(l.cx - w * 0.5f, l.cy - size * 0.5f, cfg.colText, "无世界", size);
         return;
     }
+
+    // The trail goes on the map's paper and under every icon: it is history, and
+    // a history that covers the beacon you are swimming towards is worse than no
+    // history at all.
+    drawTrail(painter, l, player, trail, cfg);
 
     // Markers go under the player arrow and the north marker: when three things
     // overlap at the centre, the one you are looking at is your own position.

@@ -199,6 +199,18 @@ ClassInfo classifyClassName(const wchar_t* name) {
         return info;
     }
 
+    // Another player's character. The game has exactly one character class for
+    // "a person in the world" (ASN2PlayerCharacter, under ASN2BaseCharacter), so
+    // the local player matches this too - tick() drops the local pawn by
+    // pointer before this kind is ever published. Matching on the class is still
+    // right, because a teammate is not a special case of the class: it is the
+    // same class and a different actor.
+    static const char* const kCharacter[] = {"playercharacter", "basecharacter"};
+    if (containsAnyCI(name, kCharacter, sizeof(kCharacter) / sizeof(kCharacter[0]))) {
+        info.kind = static_cast<int8_t>(MarkerKind::Teammate);
+        return info;
+    }
+
     static const char* const kBeacon[] = {"beacon", "signal"};
     if (containsAnyCI(name, kBeacon, sizeof(kBeacon) / sizeof(kBeacon[0]))) {
         info.kind = static_cast<int8_t>(MarkerKind::Beacon);
@@ -316,7 +328,7 @@ int MarkerScanner::publish(Marker* out, int written, const FVector& location,
 }
 
 void MarkerScanner::tick(void* world, const FVector& playerLocation, double heading,
-                         uint64_t nowMs) {
+                         uint64_t nowMs, const void* selfPawn) {
     // init() failing is survivable (dllmain keeps the disc), but it means the
     // name resolver is null - classifying would jump through it.
     if (!ready_ || world == nullptr) {
@@ -392,6 +404,15 @@ void MarkerScanner::tick(void* world, const FVector& playerLocation, double head
             for (int32_t ai = 0; ai < actorCount; ++ai) {
                 const auto* actorBytes = static_cast<const char*>(actors->data[ai]);
                 if (actorBytes == nullptr) {
+                    continue;
+                }
+                // The local player is an ASN2PlayerCharacter like any teammate,
+                // so it has to be excluded by identity, not by class. Comparing
+                // pointers costs nothing next to the name decode below, and it
+                // has to happen before classification because the class table is
+                // shared: "this class is a teammate" is true for the local pawn
+                // as well.
+                if (isLocalPlayerActor(actorBytes, selfPawn)) {
                     continue;
                 }
                 const void* cls =

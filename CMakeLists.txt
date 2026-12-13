@@ -31,11 +31,13 @@ add_library(sn2minimap SHARED
     src/game/markers.cpp
     src/game/terrain.cpp
     src/render/draw.cpp
+    src/render/cjkfont.cpp
     src/render/terrain_draw.cpp
     src/render/mapasset.cpp
     src/ui/bigmap.cpp
     src/ui/minimap.cpp
     src/ui/settings.cpp src/ui/usermarks.cpp
+    src/ui/trail.cpp
     src/ui/input.cpp
     src/ui/mousehook.cpp
     src/ui/gamewindow.cpp
@@ -65,6 +67,16 @@ add_executable(test_geom tools/test_geom.cpp)
 target_include_directories(test_geom PRIVATE src)
 target_link_options(test_geom PRIVATE -static -static-libgcc -static-libstdc++)
 add_test(NAME geom COMMAND test_geom)
+
+# --- trail test ------------------------------------------------------------
+# The trail's two invisible failure modes: the distance gate swallowing the very
+# first point (a stationary player then sees no trail at all), and the window
+# being measured by point count instead of by age ("five minutes" quietly
+# becoming twenty-five when you swim slowly). Neither shows up in a screenshot.
+add_executable(test_trail tools/test_trail.cpp src/ui/trail.cpp)
+target_include_directories(test_trail PRIVATE src)
+target_link_options(test_trail PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME trail COMMAND test_trail)
 
 # --- json test -------------------------------------------------------------
 # The settings reader is the one place hand-typed text reaches the drawing code.
@@ -184,3 +196,12 @@ target_include_directories(test_usermarks PRIVATE src sdk/include)
 target_compile_definitions(test_usermarks PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
 target_link_options(test_usermarks PRIVATE -static -static-libgcc -static-libstdc++)
 add_test(NAME usermarks COMMAND test_usermarks)
+
+# The teammate layer's two silent failure modes: a dot pinned to the player's own
+# arrow, or every teammate dropped. Neither is a crash and neither shows up on a
+# single-player disc, so the rules are pinned here.
+add_executable(test_markers tools/test_markers.cpp)
+target_include_directories(test_markers PRIVATE src)
+target_compile_definitions(test_markers PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+target_link_options(test_markers PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME markers COMMAND test_markers)

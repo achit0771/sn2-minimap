@@ -67,6 +67,16 @@ public:
     // (size / baseTextSize()) to get the width at another size.
     float textWidth(const char* text) const;
 
+    // UTF-8 text that may contain CJK, drawn by filling one rectangle per run of
+    // set pixels (see render/cjkfont.h for why the game's font cannot do this).
+    //
+    // Kept as two methods on the painter rather than a separate drawing class so
+    // call sites do not have to know which of the two paths a string takes: the
+    // panels are full of mixed content - "深度 120 m" is one line with both - and
+    // having every call site branch on the script would be a bug farm.
+    void textCjk(float x, float y, ImU32 col, const char* utf8, float size);
+    float textCjkWidth(const char* utf8, float size) const;
+
     // The size AddText would use on its own, refreshed every frame.
     float baseTextSize() const { return baseTextSize_; }
 

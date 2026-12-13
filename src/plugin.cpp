@@ -39,6 +39,7 @@
 #include "ui/minimap.h"
 #include "ui/mousehook.h"
 #include "ui/settings.h"
+#include "ui/trail.h"
 #include "ui/usermarks.h"
 #include "util/log.h"
 #include "util/symbols.h"
@@ -59,6 +60,7 @@ Painter g_painter;
 GameReader g_reader;
 MarkerScanner g_markers;
 TerrainSampler g_terrain;
+TrailStore g_trail;
 
 // The marks belong to a save, and the save can change without the game
 // restarting, so the store re-checks which one is loaded. The check walks a
@@ -194,13 +196,30 @@ void worldTickCallback(void* world, int tickType, float deltaSeconds, void* user
         // heading goes in too, but the drawing code deliberately rotates by the
         // *live* heading instead (see drawMarkers): a heading half a second old
         // would lag the player arrow by up to 45 degrees mid-turn.
-        g_markers.tick(g_reader.world(), player.location, player.heading, GetTickCount64());
+        // The pawn goes in so the scan can skip it: a teammate is the same
+        // character class as the local player, so "is this actor a person?" is
+        // not enough to answer "is this someone else?".
+        g_markers.tick(g_reader.world(), player.location, player.heading, GetTickCount64(),
+                       g_reader.pawn());
 
         // Terrain shares the tick for the same reason the marker scan does, and
         // one more: it calls into the landscape components, which must not be
         // touched from the render thread. It samples a bounded slice per tick
         // and keeps its own cache, so passing every tick is right.
         g_terrain.tick(g_reader.world(), player.location, GetTickCount64());
+
+        // The trail records where the player has been. It shares this tick for
+        // the same reason the others do - it is the game thread, and the
+        // position is the one the engine just wrote - but it needs no world
+        // access at all: it only stores the point.
+        //
+        // The config is read here rather than cached because a reload has to
+        // take effect on the next tick; the values are plain floats and the
+        // write is one assignment per field.
+        const Config& trailCfg = settings();
+        g_trail.tick(player.location.X, player.location.Y, GetTickCount64(),
+                     static_cast<double>(trailCfg.trailMinutes) * 60000.0,
+                     static_cast<double>(trailCfg.trailSampleMetres) * 100.0);
     }
 }
 
@@ -240,6 +259,7 @@ void drawCallback(void* drawList, void* io, void* user) {
     }
 
     g_painter.beginFrame(drawList);
+
     // Snapshot once per frame: the scan buffer can flip underneath us between
     // reading the pointer and reading the count, so both come from the same
     // publication.
@@ -248,6 +268,10 @@ void drawCallback(void* drawList, void* io, void* user) {
     // `valid` and the sequence under this thread, and the pointer inside is
     // only stable while the copy came from one consistent publication.
     const TerrainSnapshot terrain = g_terrain.snapshot();
+    // Copied for the same reason as the others: the game thread appends to the
+    // ring in place, so a pointer into it is a pointer into a buffer being
+    // written.
+    const TrailSnapshot trail = g_trail.snapshot();
 
     // The big map covers the screen, so when it is up the disc is not drawn at
     // all: two maps at once is a screen with no world left on it, and the disc
@@ -261,7 +285,7 @@ void drawCallback(void* drawList, void* io, void* user) {
             bigMapConsumeClick(g_painter, g_reader.player());
             bigMapMarkKeys();
         }
-        bigMapDraw(g_painter, g_reader.player(), markers, settings());
+        bigMapDraw(g_painter, g_reader.player(), markers, trail, settings());
 
         // One line every 30 frames while the panel is up. The basemap is drawn
         // in one unbounded batch, and the only way to tell "the merge is
@@ -276,7 +300,7 @@ void drawCallback(void* drawList, void* io, void* user) {
                        st.indices, st.commands, st.currentIdx, st.flags);
         }
     } else {
-        minimapDraw(g_painter, g_reader.player(), markers, terrain, settings());
+        minimapDraw(g_painter, g_reader.player(), markers, terrain, trail, settings());
     }
     // After the painter has a size, because the disc's centre and radius come
     // from it - a click handler that ran before this would use last frame's

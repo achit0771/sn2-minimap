@@ -160,6 +160,9 @@ struct Config {
     bool showBeacons = true;
     bool showVehicles = true;
     bool showBases = true;
+    // Off by default: in single player there is never anything to draw, and the
+    // layer only becomes interesting once you are actually playing together.
+    bool showTeammates = false;
 
     // A marker's dot shrinks with distance so a far-off cluster does not read
     // as a blob of identical dots. These are the pixel radii at 0 m and at the
@@ -226,6 +229,30 @@ struct Config {
     static constexpr int kMarksSaveIdChars = 48;
     char marksSaveId[kMarksSaveIdChars] = {0};
 
+    // --- trail -------------------------------------------------------------
+    // The line showing where you have been. On by default: the first thing a
+    // player does in a new cave is swim in a circle, and the second thing is
+    // wish they could see the circle.
+    bool showTrail = true;
+
+    // How far back the trail remembers, in minutes. Five by default: long enough
+    // to cover a dive and the swim back out, short enough that the line still
+    // means "recently" rather than "ever".
+    //
+    // Zero turns the trail off. The unit test pins that, because "0" reading as
+    // "keep everything" is the sort of inversion nobody reports as a bug.
+    float trailMinutes = 5.0f;
+
+    // Metres between recorded points. Sampling by distance rather than by frame
+    // is what keeps a stationary player from filling the buffer: at 3 m a
+    // 5-minute window holds any speed the game offers.
+    float trailSampleMetres = 3.0f;
+
+    // Which maps draw it. Both by default - the disc for "how do I get back
+    // right now", the big map for the whole route.
+    bool trailOnDisc = true;
+    bool trailOnBigMap = true;
+
     // --- colours (0xAABBGGRR, as ImGui expects) --------------------------
     uint32_t colBackground = 0xD0100A08;
     uint32_t colBorder = 0xFFB0A090;
@@ -246,6 +273,14 @@ struct Config {
     // disc for "something to notice" (colBeacon) and it survives being mixed into
     // both the pale shelf and the navy trench without turning either into mud.
     uint32_t colCeilingWarn = 0xFF30B0FF;
+    // The trail is a memory of where you were, not a thing to find, so it is
+    // dimmer than every marker tint and slightly warm: a cool line on a navy
+    // disc reads as another piece of the map, a warm one as your own history.
+    uint32_t colTrail = 0x90C08060;
+    // Teammates are people, not things, so they get a hue no other marker uses:
+    // a warm pink that is neither the amber of "find this", the green of "yours",
+    // nor the white of "a structure".
+    uint32_t colTeammate = 0xFF8070FF;
 };
 
 }  // namespace sn2mm
