@@ -864,6 +864,17 @@ GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、右�
 剩下的：
 
 1. **v0.4 打磨**（DPI 适配、性能面板）—— 未开始。
+2. **大地图拖动问题**（2026-12-13 用户提出，待复现定位）—— 与下面的 B 方案一起做。
+3. **B 方案：把底图改成纹理绘制**（`ImDrawList::AddImage`）—— 只开了头，一行代码没写。
+   动机：一个 quad 只要 4 顶点，彻底摆脱 65535 顶点预算，清晰度不用再拿标签和描边去换。
+   起点侦察（明天先做这三步，不动主代码）：
+   - `tools/gen_offsets.py` 的 WANTED 里补 `ImDrawList::AddImage` / `PushTextureID` 等符号；
+   - 查游戏 ImGui 后端的 `BackendRendererUserData` 能不能摸到 D3D11 设备；
+   - 写一页可行性结论进 NOTES。
+
+   **已知的坑**：本工程**一行 D3D11 都没有**，要从零起（拿设备、建纹理、上传 mip、
+   取 `ImTextureID`）。而且后端 `io.BackendFlags == 0`（连 `RendererHasVtxOffset` 都不声明），
+   说明它是个极简实现，`AddImage` 能不能被正确采样**没有把握**，得先验证再动手。
 
 **方位角+距离读数已做**（2026-12-13）：大地图左上角一行 `<名字>   <整度> <16 方位>   <米>`，
 有选中标记就报选中的那个，没有就报扫描到的最近信标/载具/基地。算术在 `src/ui/bearing.h`
