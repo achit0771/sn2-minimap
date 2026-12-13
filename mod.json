@@ -1,7 +1,7 @@
 {
   "id": "sn2-minimap",
   "name": "SN2 Minimap",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "abi": 1,
   "compiler": "mingw-w64",
   "crt": "ucrt",

@@ -74,7 +74,7 @@ VERSION = 1
 # The ladder. Each rung is chosen so that at some view scale one grid cell is
 # about one screen block (8 px); _probe_ladder.py is where those scales came
 # from. Ascending, so the renderer can stop at the first rung that is fine enough.
-MIP_SIZES = (128, 256, 512, 1024, 2048)
+MIP_SIZES = (128, 256, 512, 1024, 2048, 4096)
 
 # One palette for every rung. Per-rung palettes would cost 192 bytes each and
 # buy nothing: the source is one image, and a shared palette means a cell that

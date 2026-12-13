@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    checkTrue("five rungs", map.mipCount() == 5);
+    checkTrue("six rungs", map.mipCount() == 6);
     checkTrue("palette has 64 entries", map.paletteCount() == 64);
 
     // The palette's channel order. This is the one property of the map that no
@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
         previous = size;
         checkNear("cm per texel", map.cmPerTexel(i), sn2mm::kMapExtentCm / size, 1e-6);
     }
-    checkTrue("finest rung is 2048", map.mipSize(map.mipCount() - 1) == 2048);
+    checkTrue("finest rung is 4096", map.mipSize(map.mipCount() - 1) == 4096);
 
     // Which rung a view scale asks for. The numbers come from _probe_ladder.py:
     // 205 cm/px shows the whole map on a 1600 px screen, 45 cm/px is a region and
@@ -140,8 +140,8 @@ int main(int argc, char** argv) {
     // pixel, so the target grid is 8x coarser than the screen.
     checkTrue("whole map uses 256", map.mipForMetresPerPixel(2.05) == 1);
     checkTrue("region uses 1024", map.mipForMetresPerPixel(0.45) == 3);
-    checkTrue("local zoom uses the finest rung", map.mipForMetresPerPixel(0.12) == 4);
-    checkTrue("absurd zoom is clamped", map.mipForMetresPerPixel(0.0001) == 4);
+    checkTrue("local zoom uses the finest rung", map.mipForMetresPerPixel(0.12) == 5);
+    checkTrue("absurd zoom is clamped", map.mipForMetresPerPixel(0.0001) == 5);
     checkTrue("zoomed far out is clamped", map.mipForMetresPerPixel(1000.0) == 0);
 
     // Out-of-range sampling must say so rather than read past the grid: the
