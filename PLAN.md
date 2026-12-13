@@ -853,8 +853,16 @@ GEngine/GWorld/PlayerController/Pawn 解析、世界坐标与朝向读取、右�
 
 剩下的：
 
-1. **v0.3 的其余三项**（方位角+距离读数、路径回溯、多人队友显示）—— 一项都没做。
+1. **v0.3 的其余两项**（路径回溯、多人队友显示）—— 一项都没做。
 2. **v0.4 打磨** —— 未开始。
+
+**方位角+距离读数已做**（2026-12-13）：大地图左上角一行 `<名字>   <整度> <16 方位>   <米>`，
+有选中标记就报选中的那个，没有就报扫描到的最近信标/载具/基地。算术在 `src/ui/bearing.h`
+（`nearestMarkerReadout` / `pointReadout`）与 `src/ui/geom.h` 的 `bearingDegrees`。
+两条容易被写错的地方，单测都钉住了：距离是**水平距离**且**按玩家当前位置重算**（不是读
+`Marker::distanceMetres`，那是扫描时刻的数）；`atan2(+0, -0)` 等于 pi，所以站在标记上
+不特判就会报「正南」。开关是 `sn2minimap.json` 的 `bigMapShowBearing`，默认开。
+实机判据：站在 1099 m 外时报 `mark 072 ENE 1099 m`。
 
 **别忘的两条环境事实**：`python` 不在 PATH，要用
 `C:/Users/HP/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe`；
