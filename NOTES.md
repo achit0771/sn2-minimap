@@ -741,6 +741,71 @@ y 轴是反的（世界 +Y 向北，图像 +Y 向下），这不是 bug，是拟
 那一段的比例正好让每个格子的颜色都在边界上 —— 矩形数不是尺度的单调函数，
 **不能用「放大就变便宜」来推**。
 
+### 后续：16 位索引这条线在 v0.3.1 又炸了一次，而「分批」是死路
+
+4096 档上线后，近看确实清楚了，但**放大到 0.33 m/px 附近整块面板撕裂**：左上角
+三角色块、地图被拉成斜向条带、右下大片黑。日志一句话定案：
+
+```
+drawlist: vtx 74462 idx 133329 cmd 1 curidx 74462 flags 0x7
+```
+
+`vtx 74462 > 65535`。上一节写的「静默停止发几何」这次换了个表现（撕裂而不是缺块），
+但根因同一个：单 draw command 的索引是 16 位。
+
+**第一个想法（分批绘制）为什么不可行。** 直觉是「顶点超了就让 ImGui 切几个 draw
+command」。翻 `AddDrawCmd` 的反汇编（RVA `0x05FDE7F0`）才发现它**只把
+`_CmdHeader` 封口写进 `CmdBuffer`，不重置 `_VtxCurrentIdx`（+0x34）**。真正分批的是
+`PrimReserve`（RVA `0x060937F0`）里的自救逻辑：溢出时判
+`ImDrawListFlags_AllowVtxOffset`（`0x8`），置位才清零 `_VtxCurrentIdx` 并把
+`vtx_count` 写进 `_CmdHeader.VtxOffset`。所以**手调 `AddDrawCmd` 一点用没有**。
+
+那就置 `AllowVtxOffset`。改了 `Painter::beginFrame` 每帧置位，实机日志：
+
+```
+draw list flags 0x7 -> 0xF; io.BackendFlags 0x0 (RendererHasVtxOffset CLEAR)
+```
+
+`io.BackendFlags == 0x0` —— 游戏自己的 ImGui 后端**从来没声明
+`ImGuiBackendFlags_RendererHasVtxOffset`**，渲染时直接忽略 `ImDrawCmd::VtxOffset`。
+ImGui 确实切出了 2 个 command（`cmd 2 curidx 15446`），但第二个 command 的索引
+`0..15446` 会指到顶点缓冲第 0..15446 个顶点（把面板左上角重画到别处），真正的后半段
+`15446..80978` 无人引用 —— **比不修还难看**。
+
+结论：**16 位索引无法表达 >65535 的绝对顶点下标，而后端又不接受 VtxOffset 间接层。
+唯一的路是把单帧顶点压到 65535 以下。** 这条别再试第二遍。
+
+**那就压预算，先量账。** 在 `bigMapDraw` 里按阶段读 `drawListStats().vertices`，
+每换一次缩放打一行（2560×1600 面板实测）：
+
+| 缩放 | 底图矩形 | 底图顶点 | wiki 顶点 | marks | status/bearing | 合计 |
+|---|---|---|---|---|---|---|
+| 1.21 m/px | 7814 | 31260 | 6064 | 162 | 5448 | 42934 |
+| 0.84 m/px（近看带标签） | 3957 | 15832 | 29624 | 650 | 5484 | 51590 |
+| 0.48 m/px | 4925 | 19704 | 27064 | 334 | 5464 | 52566 |
+| 修复后 0.33 m/px | 5863 | 23456 | 24344 | 18 | 5404 | 53222 ✅ |
+| 修复后 0.05 m/px（最远） | 3553 | 14216 | 5108 | 18 | 5388 | 24730 ✅ |
+
+**最反直觉的一条：wiki 中文标签才是最大头**（40 个标签 ≈ 23912 顶点，比整张底图还贵），
+不是底图矩形。`Painter::textCjk` 走 GDI 栅格化，每个水平像素 run 一个 `rectFilled`，
+5 个汉字 13 px 就几百个 quad。
+
+**改了两处**（`src/ui/bigmap.cpp`）：
+1. 删掉 wiki 点的描边圆 `p.circle(sx, sy, 3.0f, 0xC0000000u, 1.0f)` —— 456 点 × 约 40 顶点
+   ≈ 20000 顶点，占帧预算三分之一。填充圆（12 顶点）留着，辨识度没变。
+2. 标签改成按剩余顶点发：`labelBudget = min(cfg.bigMapMaxLabels, painter.vertexHeadroom() / kLabelVertexCost)`，
+   `kLabelVertexCost = 700`（一个 5 字标签的实测成本），`headroom <= 0` 时一个标签都不发。
+   配套在 `Painter` 加了 `int vertexHeadroom() const`（`kMaxFrameVertices - VtxBuffer.Size`，
+   `kMaxFrameVertices = 65535`）。
+
+另外把 `kMaxBasemapRects` 12000 → 8000。它的注释改成实话：这个数不是「合并质量」的
+旋钮，是**顶点预算的伪装** —— 12000 矩形 = 44140 顶点，已经吃掉 73%。
+
+实机判据（不是看截图，是看日志）：`drawlist: vtx 53222 idx 88275 cmd 1 curidx 53222 flags 0x7`
+—— 单 command、`flags 0x7`（没有 `AllowVtxOffset`）、顶点 53222 < 65535。截图
+`tools/_fix1_small.png`（0.05 m/px）与 `_fix2_small.png`（0.19 m/px）撕裂完全消失，
+底图完整，FPS 198 / 192 没掉。
+
 ### 合成用例抓不到的那一半
 
 `tools/test_basemap.cpp` 用合成网格咬住合并的语义（全同色 = 1、棋盘 = 每格一个、

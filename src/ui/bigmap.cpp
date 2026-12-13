@@ -41,6 +41,11 @@ namespace {
 
 BigMapState g_state;
 
+// Zoom the last per-stage vertex breakdown was logged at. One line per zoom
+// change, because the counts only move when the scale does and a per-frame line
+// would bury the rest of the log.
+double g_loggedStageMpp = -1.0;
+
 // The panel: the client area, inset. A margin rather than full bleed so the
 // frame is visible against the world behind it, and so the game's own HUD at the
 // bottom does not sit exactly on the map's edge.
@@ -59,11 +64,21 @@ constexpr float kMaxBlockPx = 64.0f;
 
 // Rectangles the basemap may spend in one frame.
 //
-// ImGui's 16-bit index buffer holds 16383 quads, and the mod is not the only
-// thing drawing in the frame: the disc, the markers, the game's own HUD and the
-// loader all share it. 12000 leaves a wide margin and still covers the measured
-// worst case (8200 at 16 px blocks over a 2560x1600 panel).
-constexpr int kMaxBasemapRects = 12000;
+// This is a vertex budget in disguise: every rectangle is 4 vertices, and the
+// frame has 65535 of them in total because ImGui indexes with 16 bits. The
+// game's renderer cannot lift that ceiling - it never declares
+// ImGuiBackendFlags_RendererHasVtxOffset, so a split batch draws its later
+// commands at the wrong offset and tears the panel (measured 2026-12-13; see
+// beginFrame).
+//
+// The frame is shared: the panel's own background, the trail, 456 wiki points,
+// the user marks, the status strip and the bearing bar all draw into the same
+// list, and the game's HUD draws after. Measured on a 2560x1600 panel the
+// basemap at 12000 rectangles was 44140 vertices and the whole frame 81058 -
+// 15523 over the limit. 8000 is 32000 vertices for the terrain, which leaves
+// the rest of the panel roughly 33000 to spend and keeps the total under the
+// ceiling with margin.
+constexpr int kMaxBasemapRects = 8000;
 
 // Cells the sampling grid may hold. A 2560x1600 panel at 8 px is 64000 cells, so
 // this only bites on absurd sizes; it is here so the retry loop cannot be handed
@@ -388,6 +403,23 @@ void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centr
     const float size = p.baseTextSize();
     int drawn = 0;
 
+    // Every label costs roughly 600 vertices: the CJK text path rasterises each
+    // glyph through GDI and emits one rectangle per horizontal pixel run, so a
+    // five-character name at 13 px is hundreds of quads. Measured 2026-12-13:
+    // 40 labels were 23912 of the frame's 52994 vertices - more than the entire
+    // basemap. The cap below is the config's, but it is also clamped by what the
+    // frame can still take, because a label that pushes the total past 65535
+    // does not just lose itself: ImGui drops everything after it and the panel
+    // tears.
+    constexpr int kLabelVertexCost = 700;
+    int labelBudget = cfg.bigMapMaxLabels;
+    const int headroom = p.vertexHeadroom();
+    if (headroom > 0) {
+        labelBudget = std::min(labelBudget, headroom / kLabelVertexCost);
+    } else {
+        labelBudget = 0;
+    }
+
     for (const MapPoint& point : map.points()) {
         float sx = 0.0f;
         float sy = 0.0f;
@@ -400,10 +432,15 @@ void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centr
         const uint32_t colour = kMapCategoryColour[point.category < kMapCategoryCount
                                                        ? point.category
                                                        : (kMapCategoryCount - 1)];
+        // Filled only. The 1 px dark ring that used to follow this cost about
+        // 40 vertices per point - a polyline of ~21 segments at 2 vertices each,
+        // 456 points, roughly 20000 vertices for the frame. That was a third of
+        // the panel's budget spent on an outline nobody can resolve at 3 px, and
+        // it is what pushed the frame past ImGui's 16-bit index limit. The
+        // colour alone separates a point from the basemap.
         p.circleFilled(sx, sy, 3.0f, colour);
-        p.circle(sx, sy, 3.0f, 0xC0000000u, 1.0f);
 
-        if (label && drawn < cfg.bigMapMaxLabels) {
+        if (label && drawn < labelBudget) {
             p.textCjk(sx + 5.0f, sy - size * 0.5f, 0xFFE8E8E8u, point.name.c_str(), size);
             ++drawn;
         }
@@ -730,15 +767,39 @@ void bigMapDraw(Painter& painter, const PlayerState& player, const MarkerSnapsho
         clampToMap();
     }
 
+    // Per-stage vertex counts, one line per zoom change. The panel has a hard
+    // ceiling - ImGui indexes with 16 bits, so 65535 vertices is all the frame
+    // can hold and the game's renderer cannot be told to lift it (it ignores
+    // ImDrawCmd::VtxOffset; see beginFrame) - and the only way to keep the map
+    // under that ceiling is to know which stage spends the budget. Logged on
+    // zoom change rather than per frame so the log stays readable.
+    const bool traceStages = g_state.metresPerPixel != g_loggedStageMpp;
+    g_loggedStageMpp = g_state.metresPerPixel;
+
     drawBasemap(painter, panel, centreX, centreY, g_state.metresPerPixel);
+    const int vtxBasemap = traceStages ? painter.drawListStats().vertices : 0;
+
     drawTrail(painter, panel, player, trail, centreX, centreY, g_state.metresPerPixel, cfg);
+    const int vtxTrail = traceStages ? painter.drawListStats().vertices : 0;
+
     drawWikiPoints(painter, panel, centreX, centreY, g_state.metresPerPixel, cfg);
+    const int vtxWiki = traceStages ? painter.drawListStats().vertices : 0;
+
     drawUserMarks(painter, panel, centreX, centreY, g_state.metresPerPixel, cfg);
     drawPlayer(painter, panel, player, centreX, centreY, g_state.metresPerPixel, cfg);
+    const int vtxMarks = traceStages ? painter.drawListStats().vertices : 0;
 
     painter.rect(panel.x0, panel.y0, panel.x1, panel.y1, cfg.colBorder, 2.0f);
     drawStatus(painter, panel, player, centreX, centreY, g_state.metresPerPixel, cfg);
     drawBearing(painter, panel, player, markers, cfg);
+
+    if (traceStages) {
+        const int total = painter.drawListStats().vertices;
+        SN2MM_INFO("big map vtx: basemap %d (+%d), trail (+%d), wiki (+%d), marks/player (+%d), "
+                   "status/bearing (+%d), total %d / 65535",
+                   vtxBasemap, vtxBasemap, vtxTrail - vtxBasemap, vtxWiki - vtxTrail,
+                   vtxMarks - vtxWiki, total - vtxMarks, total);
+    }
 }
 
 bool bigMapPanelRect(const Painter& painter, float* outX0, float* outY0, float* outX1,

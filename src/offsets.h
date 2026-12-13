@@ -36,6 +36,8 @@ constexpr uintptr_t RVA_ImDrawList_AddText = 0x05FE13B0;
 // text metrics, used to centre the readout under the disc
 constexpr uintptr_t RVA_ImGui_CalcTextSize = 0x05FF2E40;
 constexpr uintptr_t RVA_ImDrawList_PathArcTo = 0x0608EBC0;
+// start a new draw command (resets the 16-bit vertex index)
+constexpr uintptr_t RVA_ImDrawList_AddDrawCmd = 0x05FDE7F0;
 
 // --- game ----------------------------------------------------------
 // root of the object graph

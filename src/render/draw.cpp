@@ -29,6 +29,19 @@ constexpr std::ptrdiff_t kDrawListVtxBufferSize = 0x20;
 constexpr std::ptrdiff_t kDrawListFlags = 0x30;
 constexpr std::ptrdiff_t kDrawListCurrentIdx = 0x34;
 
+// ImDrawListFlags_AllowVtxOffset == 1 << 3. With this set, PrimReserve closes
+// the current command and starts a new one when the 16-bit vertex index would
+// overflow; without it, it simply stops emitting geometry. The game's own
+// foreground draw list ships with flags 0x7, so the bit is missing and a panel
+// over 65535 vertices gets truncated - which is exactly the big map tearing.
+constexpr unsigned kDrawListFlagsAllowVtxOffset = 0x8;
+
+// Vertices one draw list can hold. ImGui indexes with 16 bits, so this is a
+// property of the format, not a tunable. Nothing inside the mod can raise it:
+// splitting the batch would need the renderer to honour ImDrawCmd::VtxOffset,
+// and this game's renderer does not (see beginFrame).
+constexpr int kMaxFrameVertices = 65535;
+
 template <typename T>
 T resolve(uintptr_t base, uintptr_t rva, const char* name, const char* loaderName) {
     T fn = reinterpret_cast<T>(symbolAddress(base, rva, loaderName));
@@ -72,6 +85,11 @@ bool Painter::init(uintptr_t moduleBase) {
                                             nullptr);
     pathArcTo_ = resolve<FnPathArcTo>(moduleBase, rva::RVA_ImDrawList_PathArcTo, "PathArcTo",
                                       "ImDrawList::PathArcTo");
+    // Resolved by RVA only: the loader's table predates this entry, and the
+    // caller has a fallback anyway (allowVtxOffset makes ImGui split the batch
+    // on its own), so a miss here degrades rather than disables the painter.
+    addDrawCmd_ = resolve<FnAddDrawCmd>(moduleBase, rva::RVA_ImDrawList_AddDrawCmd, "AddDrawCmd",
+                                        nullptr);
 
     const bool ok = getForegroundDrawList_ != nullptr && getIO_ != nullptr && addLine_ != nullptr &&
                     addCircle_ != nullptr && addCircleFilled_ != nullptr && addRect_ != nullptr &&
@@ -118,6 +136,21 @@ void Painter::beginFrame(void* drawList) {
         }
     }
 
+    // Deliberately NOT calling allowVtxOffset() here.
+    //
+    // Setting ImDrawListFlags_AllowVtxOffset makes ImGui split an oversized
+    // batch into several commands and carry the vertex base in
+    // ImDrawCmd::VtxOffset. The game's renderer never declares
+    // ImGuiBackendFlags_RendererHasVtxOffset (measured: io.BackendFlags is 0x0),
+    // so it ignores that field and every command after the first indexes the
+    // vertex buffer from zero - the map tears worse than before. Measured on
+    // 2026-12-13: with the flag set the panel showed diagonal stripes and a
+    // black bottom-right quadrant; without it the overflow is at least
+    // predictable.
+    //
+    // The real fix is to stay under the 65535 limit, which is what the big
+    // map's own budgets do. See kMaxBasemapRects in ui/bigmap.cpp.
+
     // Record the size AddText would use on its own, so the UI can express text
     // sizes as multiples of the game's font rather than hardcoded pixels that
     // break when the player changes UI scale.
@@ -154,6 +187,64 @@ Painter::DrawListStats Painter::drawListStats() const {
     stats.currentIdx = *reinterpret_cast<const unsigned*>(base + kDrawListCurrentIdx);
     stats.flags = *reinterpret_cast<const unsigned*>(base + kDrawListFlags);
     return stats;
+}
+
+int Painter::vertexHeadroom() const {
+    if (drawList_ == nullptr) {
+        return 0;
+    }
+    const int used = *reinterpret_cast<const int*>(
+        static_cast<const char*>(drawList_) + kDrawListVtxBufferSize);
+    return kMaxFrameVertices - used;
+}
+
+void Painter::addDrawCmd() {
+    if (drawList_ == nullptr || addDrawCmd_ == nullptr) {
+        return;
+    }
+    addDrawCmd_(drawList_);
+}
+
+bool Painter::vtxOffsetAllowed() const {
+    if (drawList_ == nullptr) {
+        return false;
+    }
+    const unsigned flags =
+        *reinterpret_cast<const unsigned*>(static_cast<const char*>(drawList_) + kDrawListFlags);
+    return (flags & kDrawListFlagsAllowVtxOffset) != 0;
+}
+
+void Painter::allowVtxOffset() {
+    if (drawList_ == nullptr) {
+        return;
+    }
+    auto* field =
+        reinterpret_cast<unsigned*>(static_cast<char*>(drawList_) + kDrawListFlags);
+    if ((*field & kDrawListFlagsAllowVtxOffset) == 0) {
+        *field |= kDrawListFlagsAllowVtxOffset;
+        // Once per process: this is a property of the game's draw list, not of a
+        // frame, and the log is otherwise silent about why the map used to tear.
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            // BackendFlags is the source of truth: ImGui only sets
+            // AllowVtxOffset in a draw list's InitialFlags when the renderer
+            // declared ImGuiBackendFlags_RendererHasVtxOffset (1 << 3). If that
+            // bit is absent, forcing the draw list flag makes ImGui split
+            // batches into commands whose VtxOffset the backend will ignore -
+            // which would draw the later batches at the wrong place.
+            unsigned backendFlags = 0;
+            if (getIO_ != nullptr) {
+                const ImGuiIOHead* io = getIO_();
+                if (io != nullptr) {
+                    backendFlags = static_cast<unsigned>(io->BackendFlags);
+                }
+            }
+            SN2MM_INFO("draw list flags 0x%X -> 0x%X; io.BackendFlags 0x%X (RendererHasVtxOffset %s)",
+                       *field & ~kDrawListFlagsAllowVtxOffset, *field, backendFlags,
+                       (backendFlags & 0x8) != 0 ? "set" : "CLEAR");
+        }
+    }
 }
 
 void Painter::line(float x0, float y0, float x1, float y1, ImU32 col, float thickness) {

@@ -80,6 +80,26 @@ public:
     // The size AddText would use on its own, refreshed every frame.
     float baseTextSize() const { return baseTextSize_; }
 
+    // Closes the current draw command and starts a new one, so the geometry
+    // that follows is indexed from zero again.
+    //
+    // This exists because ImGui indexes vertices with 16-bit values: a batch of
+    // more than 65535 vertices cannot be expressed, and anything past the limit
+    // is dropped without an error, which shows up as a panel drawn only halfway
+    // or as diagonal tearing. The big map easily exceeds that - the terrain
+    // alone is over 45000 vertices at 12000 rectangles - so it splits itself
+    // into several commands with this.
+    void addDrawCmd();
+
+    // Whether the draw list was allowed to split batches by itself. When this is
+    // false, ImDrawList::PrimReserve silently drops geometry past the 65535
+    // vertex limit instead of starting a new command, so callers must split.
+    bool vtxOffsetAllowed() const;
+
+    // Turns on ImDrawListFlags_AllowVtxOffset for this draw list. Set once per
+    // frame in beginFrame(); see the flag's comment there.
+    void allowVtxOffset();
+
     // Ring-shaped sector, used for the view cone. Angles in radians.
     void arc(float cx, float cy, float radius, float a0, float a1, ImU32 col,
              float thickness = 1.0f, int segments = 48);
@@ -97,6 +117,18 @@ public:
         unsigned flags = 0;    // ImDrawListFlags
     };
     DrawListStats drawListStats() const;
+
+    // Vertices the frame can still take before ImGui's 16-bit index runs out.
+    //
+    // The limit is not negotiable from inside the mod: the game's renderer does
+    // not honour ImDrawCmd::VtxOffset, so a batch over 65535 vertices cannot be
+    // split and the overflow is simply dropped (see beginFrame). Anything that
+    // draws a variable amount of geometry - the big map's point labels above
+    // all - has to ask this before it spends.
+    //
+    // The frame is shared with the game's own HUD and the loader, so the answer
+    // is a ceiling to stay well under, not a target to fill.
+    int vertexHeadroom() const;
 
 private:
     void* drawList_ = nullptr;
@@ -122,6 +154,7 @@ private:
     FnAddText addText_ = nullptr;
     FnCalcTextSize calcTextSize_ = nullptr;
     FnPathArcTo pathArcTo_ = nullptr;
+    FnAddDrawCmd addDrawCmd_ = nullptr;
 };
 
 }  // namespace sn2mm

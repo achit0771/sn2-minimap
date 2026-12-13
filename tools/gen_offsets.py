@@ -138,6 +138,12 @@ WANTED = [
      "text metrics, used to centre the readout under the disc"),
     ("RVA_ImDrawList_PathArcTo",
      "?PathArcTo@ImDrawList@@QEAAXAEBUImVec2@@MMMH@Z", None),
+    # Splits the batch: everything added before it becomes its own draw command,
+    # and the next vertex written starts at index 0 again. Without this a panel
+    # whose geometry exceeds 65535 vertices cannot be expressed at all, because
+    # ImGui indexes vertices with 16-bit values.
+    ("RVA_ImDrawList_AddDrawCmd", "?AddDrawCmd@ImDrawList@@QEAAXXZ",
+     "start a new draw command (resets the 16-bit vertex index)"),
 
     # --- game data --------------------------------------------------------
     ("RVA_GEngine", "?GEngine@@3PEAVUEngine@@EA", "root of the object graph"),

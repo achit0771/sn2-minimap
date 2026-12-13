@@ -53,7 +53,10 @@ def find_window():
         if n:
             buf = ctypes.create_unicode_buffer(n + 1)
             user32.GetWindowTextW(hwnd, buf, n + 1)
-            if "Subnautica" in buf.value and user32.IsWindowVisible(hwnd):
+            # "Subnautica 2 ..." exactly: a browser tab with the game's name in
+            # its title also matches a substring test, and clicking it drove the
+            # whole menu sequence into the wrong window.
+            if buf.value.startswith("Subnautica 2") and user32.IsWindowVisible(hwnd):
                 found.append(hwnd)
         return True
 

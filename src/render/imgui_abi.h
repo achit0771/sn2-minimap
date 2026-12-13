@@ -113,4 +113,8 @@ using FnCalcTextSize = void (*)(ImVec2* out, const char* text, const char* text_
 using FnPathArcTo = void (*)(void* self, const ImVec2& center, float radius, float a_min,
                              float a_max, int segments);
 
+// void ImDrawList::AddDrawCmd(). Closes the command currently being built and
+// starts a fresh one, so the vertices that follow begin at index 0 again.
+using FnAddDrawCmd = void (*)(void* self);
+
 }  // namespace sn2mm
