@@ -12,6 +12,7 @@
 #include <cstring>
 #include <initializer_list>
 
+#include "ui/bearing.h"
 #include "ui/config.h"
 #include "ui/geom.h"
 #include "ui/mapprojection.h"
@@ -432,6 +433,100 @@ int main() {
                             "north stays up at any zoom", static_cast<double>(y), pxPerCm);
                 ++g_failures;
             }
+        }
+    }
+
+    // --- bearing to a target ------------------------------------------------
+    // The third place "which way is north" lives. North is world -Y, so a point
+    // due north of the origin has to read 000, not 090 - and the whole point of
+    // having this as a function is that a quarter-turn slip here still prints a
+    // perfectly plausible bearing.
+    {
+        const double kDeg = 180.0 / kPi;
+        (void)kDeg;
+        checkNear("bearing due north", sn2mm::bearingDegrees(0.0, 0.0, 0.0, -100.0), 0.0, 1e-6);
+        checkNear("bearing due east", sn2mm::bearingDegrees(0.0, 0.0, 100.0, 0.0), 90.0, 1e-6);
+        checkNear("bearing due south", sn2mm::bearingDegrees(0.0, 0.0, 0.0, 100.0), 180.0, 1e-6);
+        checkNear("bearing due west", sn2mm::bearingDegrees(0.0, 0.0, -100.0, 0.0), 270.0, 1e-6);
+        checkNear("bearing north-east", sn2mm::bearingDegrees(0.0, 0.0, 100.0, -100.0), 45.0,
+                  1e-6);
+        checkNear("bearing north-west", sn2mm::bearingDegrees(0.0, 0.0, -100.0, -100.0), 315.0,
+                  1e-6);
+        // Wraps: a target just west of north must be 359, not -1.
+        const double wrapped = sn2mm::bearingDegrees(0.0, 0.0, -1.0, -100.0);
+        if (!(wrapped > 359.0 && wrapped < 360.0)) {
+            std::printf("FAIL %-46s got %.4f\n", "bearing just west of north wraps", wrapped);
+            ++g_failures;
+        }
+        // A target at the origin is a degenerate case, not a crash.
+        checkNear("bearing to yourself", sn2mm::bearingDegrees(5.0, 5.0, 5.0, 5.0), 0.0, 1e-6);
+        // The origin argument order matters: swapping from and to must give the
+        // reciprocal bearing, which is the check a (dx, dy) / (dy, dx) mistake
+        // fails immediately.
+        checkNear("bearing is reciprocal", sn2mm::bearingDegrees(100.0, -100.0, 0.0, 0.0), 225.0,
+                  1e-6);
+    }
+
+    // --- the readout that goes on the map's strip ---------------------------
+    // Distances are horizontal and in metres, and the nearest marker wins
+    // regardless of kind - the strip answers "what is closest to me", and a base
+    // at 30 m is more urgent than a beacon at 300 m.
+    {
+        sn2mm::Marker markers[3];
+        // 300 m north, 30 m east, 400 m south.
+        markers[0].location = {0.0, -30000.0, 0.0};
+        markers[0].kind = sn2mm::MarkerKind::Beacon;
+        markers[1].location = {3000.0, 0.0, 0.0};
+        markers[1].kind = sn2mm::MarkerKind::Base;
+        markers[2].location = {0.0, 40000.0, 0.0};
+        markers[2].kind = sn2mm::MarkerKind::Vehicle;
+
+        const sn2mm::BearingReadout near =
+            sn2mm::nearestMarkerReadout(markers, 3, 0.0, 0.0);
+        if (!near.valid) {
+            std::printf("FAIL %-46s readout came back invalid\n", "nearest marker found");
+            ++g_failures;
+        }
+        if (near.markerIndex != 1) {
+            std::printf("FAIL %-46s got %d  want 1\n", "nearest marker is the 30 m base",
+                        near.markerIndex);
+            ++g_failures;
+        }
+        checkNear("nearest marker distance", near.distanceMetres, 30.0, 1e-6);
+        checkNear("nearest marker bearing", near.bearingDeg, 90.0, 1e-6);
+        if (near.kind != sn2mm::MarkerKind::Base) {
+            std::printf("FAIL %-46s kind did not follow the nearest one\n", "nearest kind");
+            ++g_failures;
+        }
+
+        // Distances are measured from the origin passed in, not from the scan
+        // origin the markers were collected around: the player moves between
+        // scans, and a stale distance is the bug this signature prevents.
+        const sn2mm::BearingReadout moved =
+            sn2mm::nearestMarkerReadout(markers, 3, 0.0, -30000.0);
+        if (moved.markerIndex != 0) {
+            std::printf("FAIL %-46s got %d  want 0\n", "moving changes which marker is nearest",
+                        moved.markerIndex);
+            ++g_failures;
+        }
+        checkNear("standing on the beacon is zero metres", moved.distanceMetres, 0.0, 1e-6);
+
+        // Empty input is a valid state (nothing scanned yet), not a crash.
+        if (sn2mm::nearestMarkerReadout(nullptr, 0, 0.0, 0.0).valid) {
+            std::printf("FAIL %-46s empty snapshot reported a target\n", "no markers");
+            ++g_failures;
+        }
+    }
+
+    // A user mark readout is the same arithmetic, and is what the strip shows
+    // when the player has selected one of their own pins.
+    {
+        const sn2mm::BearingReadout own = sn2mm::pointReadout(0.0, 0.0, 0.0, -25000.0);
+        checkNear("own mark distance", own.distanceMetres, 250.0, 1e-6);
+        checkNear("own mark bearing", own.bearingDeg, 0.0, 1e-6);
+        if (own.markerIndex != -1) {
+            std::printf("FAIL %-46s own mark claimed a snapshot index\n", "own mark index");
+            ++g_failures;
         }
     }
 

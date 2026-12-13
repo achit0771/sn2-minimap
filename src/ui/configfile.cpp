@@ -135,6 +135,7 @@ const char* const kKnownKeys[] = {
     "colGrid",     "colRing",       "colPlayer",    "colNorth",     "colText",
     "colBeacon",   "colVehicle",    "colBase",      "colMarkerText",
     "bigMapShowPoints", "bigMapMaxLabels", "bigMapShowUserMarks", "bigMapMarkHitPx",
+    "bigMapShowBearing",
     "marksSaveId",
 };
 
@@ -221,6 +222,7 @@ void applyDocument(const JsonObject& obj, Config* cfg, bool isReload) {
     takeInt(obj, "bigMapMaxLabels", 0, 400, &cfg->bigMapMaxLabels);
     takeBool(obj, "bigMapShowUserMarks", &cfg->bigMapShowUserMarks);
     takeFloat(obj, "bigMapMarkHitPx", 4.0f, 40.0f, &cfg->bigMapMarkHitPx);
+    takeBool(obj, "bigMapShowBearing", &cfg->bigMapShowBearing);
     takeString(obj, "marksSaveId", cfg->marksSaveId, Config::kMarksSaveIdChars);
 
     // Cross-field repair. Each clamp above keeps a value inside its own sane
@@ -351,6 +353,8 @@ void writeTemplate(const Config& c) {
     appendFlag(&s, "bigMapShowUserMarks", c.bigMapShowUserMarks);
     s += "  // Pixels a click may miss a mark by and still edit it.\n";
     appendFloat(&s, "bigMapMarkHitPx", c.bigMapMarkHitPx);
+    s += "  // Bearing and distance to the selected mark, or the nearest marker.\n";
+    appendFlag(&s, "bigMapShowBearing", c.bigMapShowBearing);
     s += "  // Which save the marks belong to; empty means the newest savegame_*.sav.\n";
     s += "  // Pin it here if the marks end up under the wrong save.\n";
     appendString(&s, "marksSaveId", c.marksSaveId);

@@ -74,6 +74,32 @@ inline int compassBearingInt(double heading) {
     return static_cast<int>(compassDegrees(heading) + 0.5) % 360;
 }
 
+// Compass bearing from one world point to another, in degrees, 0 = north,
+// increasing clockwise. North is world -Y (measured, see PLAN.md §3.3), so the
+// argument order in atan2 is (east, north) = (dx, -dy) rather than the
+// textbook (dy, dx).
+//
+// Written as a function because this is the third place the "which way is
+// north" convention appears, and the previous two were each wrong once. A
+// bearing that is 90 degrees out still looks like a bearing.
+inline double bearingDegrees(double fromX, double fromY, double toX, double toY) {
+    const double dx = toX - fromX;
+    const double dy = toY - fromY;
+    // Standing exactly on the target has no direction, and the arithmetic here
+    // does not degrade gracefully: dy is +0.0, so -dy is -0.0, and atan2(+0, -0)
+    // is pi - the readout would claim the thing under your feet is due south.
+    // Caught by the unit test, not by looking at the map.
+    if (dx == 0.0 && dy == 0.0) {
+        return 0.0;
+    }
+    double deg = std::atan2(dx, -dy) * (180.0 / 3.14159265358979323846);
+    deg = std::fmod(deg, 360.0);
+    if (deg < 0.0) {
+        deg += 360.0;
+    }
+    return deg;
+}
+
 // Where a marker goes on the disc, and whether it goes there at all.
 //
 // `metresPerRadius` is how far the rim is: Config::rangeMetres. Offsets are in

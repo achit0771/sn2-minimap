@@ -209,6 +209,12 @@ struct Config {
     // large and every click near one edits it instead of adding beside it.
     float bigMapMarkHitPx = 12.0f;
 
+// The bearing-and-distance line on the status strip: which way to turn and
+    // how far, to the selected mark, or to the nearest game marker when nothing
+    // is selected. On by default because it is the only readout that answers
+    // "where is the thing I am looking for" rather than "where am I".
+    bool bigMapShowBearing = true;
+
     // Which save the marks belong to. Empty means "work it out": usermarks.cpp
     // picks the most recently written savegame_*.sav. Set it to pin the marks to
     // one save by hand, which is the only way out of a wrong guess - the file name

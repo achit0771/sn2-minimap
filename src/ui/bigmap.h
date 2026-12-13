@@ -11,6 +11,7 @@
 #pragma once
 
 #include "game/game.h"
+#include "game/markers.h"
 #include "render/draw.h"
 #include "ui/config.h"
 #include "ui/input.h"
@@ -79,7 +80,13 @@ bool bigMapIsOpen();
 void bigMapTick(const PointerState& pointer, const PlayerState& player);
 
 // Draws the map over the whole client area. Does nothing when closed.
-void bigMapDraw(Painter& painter, const PlayerState& player, const Config& cfg);
+//
+// Takes the marker snapshot because the bearing line on the map reports the
+// nearest beacon/vehicle/base when nothing of the player's own is selected; the
+// snapshot is the game thread's answer from this frame, so the strip and the
+// disc never disagree about where a beacon is.
+void bigMapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers,
+                const Config& cfg);
 
 // The on-screen rectangle the map occupies, in client pixels. Published to the
 // input hook so a drag on the map does not also turn the camera - the same deal

@@ -261,7 +261,7 @@ void drawCallback(void* drawList, void* io, void* user) {
             bigMapConsumeClick(g_painter, g_reader.player());
             bigMapMarkKeys();
         }
-        bigMapDraw(g_painter, g_reader.player(), settings());
+        bigMapDraw(g_painter, g_reader.player(), markers, settings());
 
         // One line every 30 frames while the panel is up. The basemap is drawn
         // in one unbounded batch, and the only way to tell "the merge is

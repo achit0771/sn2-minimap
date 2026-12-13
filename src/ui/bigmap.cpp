@@ -28,6 +28,7 @@
 
 #include "render/mapasset.h"
 #include "ui/basemap.h"
+#include "ui/bearing.h"
 #include "ui/basemapgrid.h"
 #include "ui/mapprojection.h"
 #include "ui/settings.h"
@@ -448,6 +449,55 @@ void drawPlayer(Painter& p, const Panel& panel, const PlayerState& player, doubl
     p.circle(sx, sy, 2.0f, 0xFF000000u);
 }
 
+// Bearing and distance to the thing the player is heading for: the selected
+// mark when there is one, otherwise the nearest game marker. Drawn top-left
+// inside the frame rather than on the bottom strip, because the strip is where
+// the editing keys live and this line is read while swimming, not while editing.
+//
+// The bearing is printed twice on purpose: whole degrees and a 16-point name.
+// "037" is what a compass HUD shows and what a player repeats; "NNE" is what
+// they act on without counting.
+void drawBearing(Painter& p, const Panel& panel, const PlayerState& player,
+                 const MarkerSnapshot& markers, const Config& cfg) {
+    if (!cfg.bigMapShowBearing || !player.valid) {
+        return;
+    }
+
+    BearingReadout readout;
+    const UserMarkStore& store = userMarks();
+    const bool haveSelection = g_state.selected >= 0 && g_state.selected < store.count();
+    if (haveSelection) {
+        const UserMark& mark = store.at(g_state.selected);
+        readout = pointReadout(player.location.X, player.location.Y, mark.xCm, mark.yCm);
+    } else {
+        readout = nearestMarkerReadout(markers.markers, markers.count, player.location.X,
+                                       player.location.Y);
+    }
+
+    const float size = p.baseTextSize() * 1.2f;
+    char line[160];
+    if (!readout.valid) {
+        // Worth saying rather than leaving the line blank: an empty line reads as
+        // "the feature is broken", and the honest state is "nothing is scanned".
+        std::snprintf(line, sizeof(line), "no beacons, vehicles or bases in range");
+        p.textSized(panel.x0 + 12.0f, panel.y0 + 10.0f, cfg.colMarkerText, line, size);
+        return;
+    }
+
+    const int bearing = static_cast<int>(readout.bearingDeg + 0.5) % 360;
+    if (haveSelection) {
+        const UserMark& mark = store.at(g_state.selected);
+        const int labelIndex =
+            mark.label < kUserMarkLabelCount ? mark.label : (kUserMarkLabelCount - 1);
+        std::snprintf(line, sizeof(line), "%s   %03d %s   %.0f m", kUserMarkLabel[labelIndex],
+                      bearing, compassPoint(readout.bearingDeg), readout.distanceMetres);
+    } else {
+        std::snprintf(line, sizeof(line), "%s   %03d %s   %.0f m", markerKindName(readout.kind),
+                      bearing, compassPoint(readout.bearingDeg), readout.distanceMetres);
+    }
+    p.textSized(panel.x0 + 12.0f, panel.y0 + 10.0f, cfg.colText, line, size);
+}
+
 void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, double centreX,
                 double centreY, double metresPerPixel, const Config& cfg) {
     const float size = p.baseTextSize() * 1.1f;
@@ -607,7 +657,8 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
     }
 }
 
-void bigMapDraw(Painter& painter, const PlayerState& player, const Config& cfg) {
+void bigMapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers,
+                const Config& cfg) {
     if (!g_state.open || !painter.ready()) {
         return;
     }
@@ -633,6 +684,7 @@ void bigMapDraw(Painter& painter, const PlayerState& player, const Config& cfg) 
 
     painter.rect(panel.x0, panel.y0, panel.x1, panel.y1, cfg.colBorder, 2.0f);
     drawStatus(painter, panel, player, centreX, centreY, g_state.metresPerPixel, cfg);
+    drawBearing(painter, panel, player, markers, cfg);
 }
 
 bool bigMapPanelRect(const Painter& painter, float* outX0, float* outY0, float* outX1,
