@@ -375,18 +375,24 @@ tools/
   test_basemap.cpp   矩形合并的合成用例
   test_basemap_asset.cpp 合并在真实底图 + 真实面板尺寸下的矩形数与覆盖率
   mutate.py          往源码里注入错误，验证单测真的会失败
+  release_zip.py     打 release 附件：mod.json + dll + sn2map.bin + README，平铺在根
   scratch/           一次性探针（已被 .gitignore，NOTES 里按名字引用）
 ```
 
 ### 推不上去的时候
 
-这台机器上 `git push` 会失败：`github.com:443` 连接被重置或 21 秒超时，而 `api.github.com` 和 `codeload.github.com` 正常。用 `tools/push_via_api.py` 走 Git Data API 代替：
+这台机器上 `git push` 会失败：`github.com:443` 连接被重置或 21 秒超时，而 `api.github.com` 和 `codeload.github.com` 正常。用 `tools/push_via_api.py` 走 Git Data API 代替。它把同一个提交在服务端重建 —— 同一个 base tree、同一批 blob、同样的作者/提交者与时间戳。保证的是**树逐字节一致**：每个 blob 都按内容哈希核过，拼出来的 tree 也会跟本地比对，对不上就拒绝移动 ref。
+
+commit 的 SHA 是另一回事，故意不比对 —— GitHub 落库时会重写提交对象（规范化提交信息、去掉末尾换行），同样的内容回来就是另一个 id。所以远端和本地按 SHA 分叉、按文件内容完全一致，父提交要指远端 ref 而不是本地那个（本地父提交在服务端不存在，只有它的孪生）。
+
+token 从 `GITHUB_TOKEN` 读，没设就退回 git credential helper。本机的 helper 是裸 `manager` 而不是可执行路径，脚本认不出来，所以实际用法是：
 
 ```
+export GITHUB_TOKEN=$("C:/Program Files/GitHub CLI/gh.exe" auth token)
 python tools/push_via_api.py achit0771/sn2-minimap <commit>
 ```
 
-它把同一个提交在服务端重建 —— 同一个 base tree、同一批 blob、同样的作者/提交者与时间戳。Git 的对象哈希是确定性的，所以只要每个字段都还原正确，服务端算出的 SHA 就等于本地那个，两条历史自然对齐，不需要 merge。脚本会核对 SHA，对不上就拒绝移动 ref。
+发布一个版本是三件事：`python tools/release_zip.py` 打包、`POST /git/tags` + `POST /git/refs` 打 tag、`POST /releases` 建 release 再往 `upload_url` 传 zip。传中文正文有个坑：curl 的 `-d` 会把参数按本地代码页编坏，要写成 UTF-8 文件再用 `--data-binary @file`。
 
 ## 已知限制
 
