@@ -33,6 +33,7 @@
 #include "offsets.h"
 #include "render/draw.h"
 #include "render/mapasset.h"
+#include "render/texture.h"
 #include "ui/bigmap.h"
 #include "ui/input.h"
 #include "ui/gamewindow.h"
@@ -189,6 +190,13 @@ void worldTickCallback(void* world, int tickType, float deltaSeconds, void* user
     // Before the player check: the save can be swapped while no pawn exists yet
     // (loading screen), and that is exactly when the marks need to change files.
     g_userMarks.tick();
+
+    // The basemap texture is created here, on the game thread: CreateTransient
+    // allocates a UObject and registers it with the engine, neither of which is
+    // safe from the render thread the draw callback runs on. ensure() is
+    // idempotent and cheap after the first call, and the draw path falls back to
+    // rectangles until it succeeds.
+    mapTexture().ensure();
 
     const PlayerState& player = g_reader.player();
     if (player.valid) {

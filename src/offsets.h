@@ -76,5 +76,19 @@ constexpr uintptr_t RVA_FName_GetEntry = 0x015CE370;
 constexpr uintptr_t RVA_FNameEntry_GetName = 0x015D11F0;
 // heightfield sample: TOptional<float> out, FVector in centimetres
 constexpr uintptr_t RVA_LandscapeProxy_GetHeightAtLocation = 0x03985520;
+// textured quad: ImTextureRef by pointer, then pMin/pMax/uvMin/uvMax, col
+constexpr uintptr_t RVA_ImDrawList_AddImage = 0x05FDF340;
+// build a UTexture2D from pixels: width, height, format, name, TArrayView<const uint8>
+constexpr uintptr_t RVA_UTexture2D_CreateTransient = 0x04E3B7A0;
+// block until the render thread has drained - needed before the first draw of a new texture
+constexpr uintptr_t RVA_FlushRenderingCommands = 0x0390CB30;
+// the module singleton that owns the texture id table
+constexpr uintptr_t RVA_FImGuiModule_Get = 0x060F2410;
+// texture -> FImGuiTextureHandle{Name, TextureId}; the id is what ImTextureRef carries
+constexpr uintptr_t RVA_FImGuiModule_RegisterTexture = 0x05E8C730;
+// FName from a narrow string, needed to name the texture
+constexpr uintptr_t RVA_FName_Construct = 0x015B8440;
+// set GC-side flags; RootSet is what keeps a hand-built UObject alive
+constexpr uintptr_t RVA_UObjectBaseUtility_SetInternalFlags = 0x01873160;
 
 }  // namespace sn2mm::rva

@@ -90,6 +90,9 @@ bool Painter::init(uintptr_t moduleBase) {
     // on its own), so a miss here degrades rather than disables the painter.
     addDrawCmd_ = resolve<FnAddDrawCmd>(moduleBase, rva::RVA_ImDrawList_AddDrawCmd, "AddDrawCmd",
                                         nullptr);
+    // Not part of the required set: without it the basemap falls back to
+    // rectangles, which is the state the mod shipped in until now.
+    addImage_ = resolve<FnAddImage>(moduleBase, rva::RVA_ImDrawList_AddImage, "AddImage", nullptr);
 
     const bool ok = getForegroundDrawList_ != nullptr && getIO_ != nullptr && addLine_ != nullptr &&
                     addCircle_ != nullptr && addCircleFilled_ != nullptr && addRect_ != nullptr &&
@@ -296,6 +299,19 @@ void Painter::polyline(const ImVec2* pts, int count, ImU32 col, float thickness,
     // ImDrawFlags_Closed == 1. Passing it closes the loop without duplicating
     // the first point, which keeps the segment count exact.
     addPolyline_(drawList_, pts, count, col, closed ? 1 : 0, thickness);
+}
+
+void Painter::image(std::uint64_t textureId, float x0, float y0, float x1, float y1, float u0,
+                   float v0, float u1, float v1) {
+    if (drawList_ == nullptr || addImage_ == nullptr || textureId == 0) {
+        return;
+    }
+    // Only _TexID is filled: the module's id is what the renderer resolves, and
+    // leaving _TexData null makes ImGui compare this against its own null
+    // texture record and switch - which is the whole point of calling AddImage.
+    const ImTextureRef tex{nullptr, textureId};
+    addImage_(drawList_, &tex, ImVec2{x0, y0}, ImVec2{x1, y1}, ImVec2{u0, v0}, ImVec2{u1, v1},
+              0xFFFFFFFFu);
 }
 
 void Painter::convexFilled(const ImVec2* pts, int count, ImU32 col) {

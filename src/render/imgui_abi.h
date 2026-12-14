@@ -78,6 +78,22 @@ inline ImU32 rgba(int r, int g, int b, int a = 255) {
            (static_cast<ImU32>(g) << 8) | static_cast<ImU32>(r);
 }
 
+// ImTextureRef, ImGui 1.92 and later (16 bytes, verified against the PDB).
+//
+// Older ImGui had a single 64-bit ImTextureID here. This build carries two
+// fields: a pointer to the ImGui-side texture record, and the raw id the
+// backend uses. AddImage compares both against the command header, so filling
+// in only _TexID is enough to switch textures - and it has to be the id the
+// module hands out (FImGuiTextureHandle::TextureId), not the UTexture2D
+// pointer, because that is what the game's renderer resolves.
+struct ImTextureRef {
+    void* _TexData = nullptr;         // +0x00 ImTextureData*
+    std::uint64_t _TexID = 0;         // +0x08 ImTextureID
+};
+
+static_assert(sizeof(ImTextureRef) == 16, "ImTextureRef is 16 bytes");
+static_assert(offsetof(ImTextureRef, _TexID) == 0x08, "ImTextureRef::_TexID moved");
+
 // --- function pointer types, matched to the MSVC decorated names in the PDB --
 
 using FnGetForegroundDrawList = void* (*)();  // ImDrawList* ImGui::GetForegroundDrawList()
@@ -116,5 +132,19 @@ using FnPathArcTo = void (*)(void* self, const ImVec2& center, float radius, flo
 // void ImDrawList::AddDrawCmd(). Closes the command currently being built and
 // starts a fresh one, so the vertices that follow begin at index 0 again.
 using FnAddDrawCmd = void (*)(void* self);
+
+// void ImDrawList::AddImage(ImTextureRef tex_ref, const ImVec2& p_min, const
+// ImVec2& p_max, const ImVec2& uv_min, const ImVec2& uv_max, ImU32 col).
+//
+// The texture reference is passed BY POINTER, not by value, even though the
+// declaration reads as by-value: disassembly of 0x05FDF340 uses RDX as a
+// pointer immediately (cmp against _CmdHeader.TexRef._TexID at 0x78 of the
+// draw list, then against _TexData at 0x70). A 16-byte aggregate would have
+// gone in RDX:R8 by value; a bare pointer would not be compared field by
+// field. The rest is the usual RCX/RDX/R8/R9 window, so p_min is in R8 and
+// p_max in R9, with uv_min, uv_max and col on the stack.
+using FnAddImage = void (*)(void* self, const ImTextureRef* tex_ref, const ImVec2& p_min,
+                            const ImVec2& p_max, const ImVec2& uv_min, const ImVec2& uv_max,
+                            ImU32 col);
 
 }  // namespace sn2mm

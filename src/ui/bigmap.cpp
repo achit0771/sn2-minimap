@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "render/mapasset.h"
+#include "render/texture.h"
 #include "ui/basemap.h"
 #include "ui/bearing.h"
 #include "ui/basemapgrid.h"
@@ -282,10 +283,80 @@ int planBasemap(const MapAsset& map, const Panel& panel, double centreX, double 
     return -1;
 }
 
+// The basemap as one textured quad.
+//
+// The texture covers the whole baked map, so the quad is the part of the panel
+// the map actually reaches: intersect the panel with the map's footprint on
+// screen and take UVs from that intersection. Clamping UVs instead would smear
+// the edge texel across everything outside the map, which at the default zoom is
+// most of the panel when the player is near a corner.
+//
+// Returns false when there is no texture, and the caller falls back to the
+// rectangle path - the one this replaced, kept because a machine where
+// RegisterTexture fails should still show a map.
+bool drawBasemapTextured(Painter& p, const Panel& panel, double centreX, double centreY,
+                         double metresPerPixel) {
+    const MapTexture& tex = mapTexture();
+    if (!tex.ready()) {
+        return false;
+    }
+
+    const double cmPerPx = metresPerPixel * 100.0;
+    const double screenCx = (panel.x0 + panel.x1) * 0.5;
+    const double screenCy = (panel.y0 + panel.y1) * 0.5;
+
+    // The map's footprint on screen, in the same space the panel uses.
+    float mx0 = 0.0f;
+    float my0 = 0.0f;
+    float mx1 = 0.0f;
+    float my1 = 0.0f;
+    mapWorldToScreen(kMapMinX, kMapMinY, centreX, centreY, 1.0 / cmPerPx, screenCx, screenCy, &mx0,
+                     &my0);
+    mapWorldToScreen(kMapMaxX, kMapMaxY, centreX, centreY, 1.0 / cmPerPx, screenCx, screenCy, &mx1,
+                     &my1);
+
+    const float x0 = std::max(panel.x0, mx0);
+    const float y0 = std::max(panel.y0, my0);
+    const float x1 = std::min(panel.x1, mx1);
+    const float y1 = std::min(panel.y1, my1);
+    if (x1 <= x0 || y1 <= y0) {
+        return true;  // the map is off screen entirely: nothing to draw, nothing to fix
+    }
+
+    // Back to world centimetres for the UVs. Row 0 of the image is the map's
+    // largest Y - north is -Y, so the top of the image is the south edge.
+    double wx0 = 0.0;
+    double wy0 = 0.0;
+    double wx1 = 0.0;
+    double wy1 = 0.0;
+    mapScreenToWorld(x0, y0, centreX, centreY, cmPerPx, screenCx, screenCy, &wx0, &wy0);
+    mapScreenToWorld(x1, y1, centreX, centreY, cmPerPx, screenCx, screenCy, &wx1, &wy1);
+
+    const float u0 = static_cast<float>((wx0 - kMapMinX) / kMapExtentCm);
+    const float u1 = static_cast<float>((wx1 - kMapMinX) / kMapExtentCm);
+    const float v0 = static_cast<float>((kMapMaxY - wy0) / kMapExtentCm);
+    const float v1 = static_cast<float>((kMapMaxY - wy1) / kMapExtentCm);
+
+    p.image(tex.id(), x0, y0, x1, y1, u0, v0, u1, v1);
+    return true;
+}
+
 void drawBasemap(Painter& p, const Panel& panel, double centreX, double centreY,
                  double metresPerPixel) {
     const MapAsset& map = mapAsset();
     if (!map.ready()) {
+        return;
+    }
+
+    if (drawBasemapTextured(p, panel, centreX, centreY, metresPerPixel)) {
+        static double loggedTexturedMpp = -1.0;
+        if (loggedTexturedMpp != metresPerPixel) {
+            loggedTexturedMpp = metresPerPixel;
+            const int texels = mapTexture().texels();
+            SN2MM_DEBUG("basemap: %.2f m/px, textured %dx%d (%.2f m per texel)", metresPerPixel,
+                        texels, texels,
+                        kMapExtentCm / static_cast<double>(texels) / 100.0);
+        }
         return;
     }
 
@@ -696,6 +767,10 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
     }
 
     if (!pointer.valid) {
+        // The pointer is not over the game, so every button bit was cleared by
+        // the poll. A drag in progress is abandoned rather than kept: resuming
+        // from a stale press point would pan by however far the cursor travelled
+        // while it was somewhere else.
         g_state.dragging = false;
         return;
     }

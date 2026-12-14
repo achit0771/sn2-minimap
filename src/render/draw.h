@@ -80,6 +80,18 @@ public:
     // The size AddText would use on its own, refreshed every frame.
     float baseTextSize() const { return baseTextSize_; }
 
+    // A textured quad, drawn with ImDrawList::AddImage. Four vertices whatever
+    // the size of the texture, which is what makes the fullscreen basemap
+    // affordable at full resolution: the rectangle path spent an 18 px block
+    // per colour because the vertex budget could not pay for anything finer.
+    //
+    // `textureId` is the id the game's ImGui module hands out for a UTexture2D
+    // (FImGuiTextureHandle::TextureId), not the UTexture2D pointer itself - see
+    // render/texture.h. A zero id draws nothing, so a failed registration
+    // degrades to the rectangle path rather than to a blank panel.
+    void image(std::uint64_t textureId, float x0, float y0, float x1, float y1,
+               float u0 = 0.0f, float v0 = 0.0f, float u1 = 1.0f, float v1 = 1.0f);
+
     // Closes the current draw command and starts a new one, so the geometry
     // that follows is indexed from zero again.
     //
@@ -155,6 +167,7 @@ private:
     FnCalcTextSize calcTextSize_ = nullptr;
     FnPathArcTo pathArcTo_ = nullptr;
     FnAddDrawCmd addDrawCmd_ = nullptr;
+    FnAddImage addImage_ = nullptr;
 };
 
 }  // namespace sn2mm

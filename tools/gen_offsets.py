@@ -211,6 +211,38 @@ WANTED = [
     ("RVA_LandscapeProxy_GetHeightAtLocation",
      "?GetHeightAtLocation@ALandscapeProxy@@QEBA?AU?$TOptional@M@@U?$TVector@N@Math@UE@@W4EHeightfieldSource@@@Z",
      "heightfield sample: TOptional<float> out, FVector in centimetres"),
+
+    # --- textures ----------------------------------------------------------
+    # The fullscreen map used to be painted as one rectangle per run of equal
+    # colour, which capped its detail at the block size the vertex budget could
+    # afford (18 px blocks at the default zoom: a 13.9 m square per colour).
+    # A texture removes that cap entirely - the same panel becomes four
+    # vertices - so the basemap can show the baked map at its own resolution.
+    #
+    # The game has no ImGui DX12 backend; its ImGui module (FImGuiModule) wraps
+    # engine textures. So a texture here means a UTexture2D, registered with the
+    # module to get an integer id, and referenced from ImDrawList::AddImage.
+    ("RVA_ImDrawList_AddImage",
+     "?AddImage@ImDrawList@@QEAAXUImTextureRef@@AEBUImVec2@@111I@Z",
+     "textured quad: ImTextureRef by pointer, then pMin/pMax/uvMin/uvMax, col"),
+    ("RVA_UTexture2D_CreateTransient",
+     "?CreateTransient@UTexture2D@@SAPEAV1@HHW4EPixelFormat@@VFName@@V?$TArrayView@$$CBE_J@@@Z",
+     "build a UTexture2D from pixels: width, height, format, name, TArrayView<const uint8>"),
+    ("RVA_FlushRenderingCommands",
+     "?FlushRenderingCommands@@YAXXZ",
+     "block until the render thread has drained - needed before the first draw of a new texture"),
+    ("RVA_FImGuiModule_Get",
+     "?Get@FImGuiModule@@SAAEAV1@XZ",
+     "the module singleton that owns the texture id table"),
+    ("RVA_FImGuiModule_RegisterTexture",
+     "?RegisterTexture@FImGuiModule@@UEAA?AVFImGuiTextureHandle@@AEBVFName@@PEAVUTexture@@_N@Z",
+     "texture -> FImGuiTextureHandle{Name, TextureId}; the id is what ImTextureRef carries"),
+    ("RVA_FName_Construct",
+     "??0FName@@QEAA@PEBD@Z",
+     "FName from a narrow string, needed to name the texture"),
+    ("RVA_UObjectBaseUtility_SetInternalFlags",
+     "?SetInternalFlags@UObjectBaseUtility@@QEBAXW4EInternalObjectFlags@@@Z",
+     "set GC-side flags; RootSet is what keeps a hand-built UObject alive"),
 ]
 
 

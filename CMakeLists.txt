@@ -34,6 +34,7 @@ add_library(sn2minimap SHARED
     src/render/cjkfont.cpp
     src/render/terrain_draw.cpp
     src/render/mapasset.cpp
+    src/render/texture.cpp
     src/ui/bigmap.cpp
     src/ui/minimap.cpp
     src/ui/settings.cpp src/ui/usermarks.cpp

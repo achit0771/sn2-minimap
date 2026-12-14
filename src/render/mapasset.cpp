@@ -320,6 +320,13 @@ uint32_t MapAsset::paletteColour(int index) const {
            (static_cast<uint32_t>(rgb[1]) << 8) | static_cast<uint32_t>(rgb[0]);
 }
 
+const uint8_t* MapAsset::mipPixels(int index) const {
+    if (index < 0 || index >= static_cast<int>(mips_.size())) {
+        return nullptr;
+    }
+    return mips_[index].pixels.data();
+}
+
 int MapAsset::mipSize(int index) const {
     if (index < 0 || index >= mipCount()) return 0;
     return mips_[static_cast<size_t>(index)].size;

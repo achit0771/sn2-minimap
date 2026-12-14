@@ -129,6 +129,16 @@ public:
     // down when it does.
     int mipForBlockSize(double metresPerPixel, double blockPx) const;
 
+    // Raw access for the texture upload: the rung's palette indices, and the
+    // palette itself as R,G,B triples exactly as the file stores them.
+    //
+    // Both are exposed rather than folded into a "give me BGRA" helper because
+    // the byte order a texture wants is the renderer's business, not the
+    // asset's: render/texture.cpp expands these, and the palette order there is
+    // the one the shipped file actually uses (B,G,R - see paletteColour).
+    const uint8_t* mipPixels(int index) const;
+    const uint8_t* paletteTriples() const { return palette_.data(); }
+
     const std::vector<MapPoint>& points() const { return points_; }
 
     // For diagnostics: where the file was read from.
