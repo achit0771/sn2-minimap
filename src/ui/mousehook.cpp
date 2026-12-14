@@ -53,22 +53,21 @@ std::atomic<uint32_t> g_swallowDown{0};
 std::atomic<uint32_t> g_swallowPresses{0};
 // GetTickCount64 when the current swallow began, 0 when none is active.
 std::atomic<ULONGLONG> g_swallowSinceMs{0};
-// Where the pointer would be if the swallowed moves had gone through.
+// Moves are deliberately never swallowed, so the system cursor keeps tracking
+// the mouse and GetCursorPos stays authoritative. The earlier version did swallow
+// them, to keep the camera still, and recorded MSLLHOOKSTRUCT::pt as a stand-in
+// for the frozen cursor. That stand-in was wrong, and measurably so: while a
+// move is swallowed the cursor never advances, so pt reports "frozen point plus
+// this one message's tiny delta" rather than an accumulated position. A slow drag
+// therefore read as a +/-20 px jitter around the press point - the map crawled
+// instead of panning, the view juddered back and forth, and a release after a
+// near-zero last delta was taken for a click and dropped a mark. A fast flick was
+// worse: the whole drag read as 2 px while the release reported 273.
 //
-// A WH_MOUSE_LL hook that returns non-zero stops the event before it reaches the
-// input queue, and that includes WM_MOUSEMOVE: swallowing a drag to keep the
-// camera still also freezes the system cursor. GetCursorPos then keeps reporting
-// the press point for the whole gesture, so a pan reads as a click that never
-// moved and the map drops a mark where the drag started. The hook sees the
-// intended position in MSLLHOOKSTRUCT::pt, so it records it here and the poll
-// below prefers it while a swallow is in flight.
-std::atomic<LONG> g_hookCursorX{0};
-std::atomic<LONG> g_hookCursorY{0};
-// GetTickCount64 of the last move the hook saw. The value is trusted only while
-// it is fresh: if the hook is unhooked or the thread stalls, a stale position
-// would freeze the pointer for good, and GetCursorPos is always the safer answer.
-std::atomic<ULONGLONG> g_hookCursorMs{0};
-std::atomic<bool> g_hookCursorValid{false};
+// The camera is held still by SetIgnoreLookInput instead (see
+// mouseHookDiscDragActive), which the engine honours for raw input too - that was
+// always the real gate, and swallowing moves was only ever belt and braces on
+// top of it.
 
 bool insideConsumeDisc(const POINT& p) {
     if (!g_consumeOn.load(std::memory_order_relaxed)) {
@@ -106,16 +105,6 @@ LRESULT CALLBACK lowLevelMouse(int code, WPARAM wparam, LPARAM lparam) {
     const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
     const POINT where{info->pt.x, info->pt.y};
 
-    if (wparam == WM_MOUSEMOVE) {
-        // Recorded whether or not this move is swallowed: when it is not, the
-        // value is simply the same as GetCursorPos, and when it is, this is the
-        // only place the movement still exists.
-        g_hookCursorX.store(info->pt.x, std::memory_order_relaxed);
-        g_hookCursorY.store(info->pt.y, std::memory_order_relaxed);
-        g_hookCursorMs.store(GetTickCount64(), std::memory_order_relaxed);
-        g_hookCursorValid.store(true, std::memory_order_relaxed);
-    }
-
     // Decide swallowing before any recording, so a swallowed click is not also
     // reported to the mod: one click must never both open the map and be read as
     // a click on the map.
@@ -136,13 +125,12 @@ LRESULT CALLBACK lowLevelMouse(int code, WPARAM wparam, LPARAM lparam) {
             }
             break;
         case WM_MOUSEMOVE:
-            // Only while a swallowed button is still held. Swallowing moves
-            // whenever the cursor is merely over the disc would freeze the
-            // camera the instant a right-drag for looking around crossed the
-            // map, which is worse than the problem being fixed.
-            if (g_swallowDown.load(std::memory_order_relaxed) != 0) {
-                swallow = true;
-            }
+            // Never swallowed, and this is the fix for the pan that did not pan.
+            // A swallowed move does not just stop reaching the game, it stops
+            // advancing the system cursor, and every position read afterwards is
+            // the frozen press point wearing a one-message delta. The camera is
+            // held still by the SetIgnoreLookInput gate instead, which covers raw
+            // input - the one channel swallowing moves was ever needed for.
             break;
         case WM_MOUSEWHEEL:
             if (insideConsumeDisc(where)) {
@@ -271,26 +259,14 @@ void mouseHookPoll(MouseSample* out) {
     float y = 0.0f;
     bool have = false;
     POINT cursor{};
-    // While a press is being swallowed the system cursor is frozen at the press
-    // point (see g_hookCursorX), so the hook's own last-seen position is the real
-    // one. Outside a swallow GetCursorPos is authoritative and costs nothing.
-    // While a press is being swallowed the system cursor is frozen at the press
-    // point (see g_hookCursorX), so the hook's own last-seen position is the real
-    // one. The window is not "while swallowed" but "recent": the release frame
-    // clears the swallow bit, and that is exactly the frame that decides click
-    // versus drag - reading the frozen GetCursorPos there reports the press point
-    // and turns every pan into a click. Outside a swallow the two sources agree,
-    // so preferring the fresh hook value costs nothing.
-    constexpr ULONGLONG kHookCursorFreshMs = 250;
+    // GetCursorPos, with nothing layered on top. Two earlier versions preferred a
+    // position recorded by the hook itself, on the theory that the system cursor
+    // was frozen while a drag was swallowed; both were wrong, and the game showed
+    // it. Since moves are no longer swallowed the cursor tracks normally, and a
+    // game that captures the cursor would stop generating WM_MOUSEMOVE anyway -
+    // GetCursorPos answers correctly in both cases, which no recorded copy does.
     if (hwnd != nullptr) {
-        const ULONGLONG seen = g_hookCursorMs.load(std::memory_order_relaxed);
-        const bool fresh = g_hookCursorValid.load(std::memory_order_relaxed) && seen != 0 &&
-                           GetTickCount64() - seen <= kHookCursorFreshMs;
-        if (fresh) {
-            cursor.x = g_hookCursorX.load(std::memory_order_relaxed);
-            cursor.y = g_hookCursorY.load(std::memory_order_relaxed);
-            have = true;
-        } else if (GetCursorPos(&cursor)) {
+        if (GetCursorPos(&cursor)) {
             have = true;
         }
         POINT client = cursor;
@@ -368,9 +344,6 @@ void mouseHookSetConsumeDisc(bool active, float cx, float cy, float radius) {
         g_swallowDown.store(0, std::memory_order_relaxed);
         g_swallowSinceMs.store(0, std::memory_order_relaxed);
     }
-    if (g_swallowDown.load(std::memory_order_relaxed) == 0) {
-        g_hookCursorValid.store(false, std::memory_order_relaxed);
-    }
 }
 
 bool mouseHookDiscDragActive() {
@@ -392,8 +365,6 @@ void mouseHookDetach() {
     g_downMask.store(0, std::memory_order_relaxed);
     g_pressMask.store(0, std::memory_order_relaxed);
     g_wheelMilli.store(0, std::memory_order_relaxed);
-    g_hookCursorValid.store(false, std::memory_order_relaxed);
-    g_hookCursorMs.store(0, std::memory_order_relaxed);
     if (g_thread == nullptr) {
         return;
     }
