@@ -1090,3 +1090,118 @@ inline bool terrainFillRestart(bool moved, bool fillExhausted, int windowHalf) {
 所以拉远时四周必然是面板背景色。这不是没加载完，是那里本来就没有图 ——
 要补只能往里叠实时地形色带，那是另一个功能。
 
+
+## 底图改成纹理绘制：三个坑，最后一个会崩
+
+大地图底图原来靠「同色合并矩形」画，一个 18 px 的块只采一次样，而底图最细有
+1.6 m 的细节 —— 放大后是马赛克，用户直接指出「清晰度过低」。真正的问题不在算法，
+在预算：`kMaxBasemapRects = 8000` 逼块大小放粗到 18 px，而 456 个 wiki 点加标签
+吃掉 32884 顶点，比整个底图（24852）还多。所以正确的解法不是继续压预算，是
+**让底图不再花顶点**：`ImDrawList::AddImage` 一个 quad 4 顶点，整张图一次 draw call。
+
+落地后整帧顶点 52130 → 11566，索引 92475 → 33057，清晰度到 texel 级（2048×2048
+BGRA，1.6 m/texel）。
+
+### 坑一：`FName` 在两个 API 里的传值方式相反
+
+- `UTexture2D::CreateTransient(int W, int H, EPixelFormat, FName Name, TArrayView<const uint8>)`
+  —— `FName` **按值**。它 8 字节、trivially copyable，MSVC 直接放寄存器（`mov %r9,%rbx`）。
+- `FImGuiModule::RegisterTexture(const FName& Name, UTexture*, bool)`
+  —— `FName` **按引用**，反汇编里明确 `mov (%rbx),%rax` 解引用读 8 字节。
+
+把前者也按指针传会怎样：`CreateTransient` 把栈地址当成 `FName` 的 8 字节内容写进
+`UTexture2D::Name`，然后 `UpdateResourceWithParams → CreateResource →
+FTexture2DResource → GetInitialMipData → UObjectBaseUtility::GetPathName →
+FName::AppendString → FNameEntry::AppendNameToString` 一路读下去，崩在
+`EXCEPTION_ACCESS_VIOLATION reading address 0x000000000001a170`。
+**两个 API 长得像不代表签名一样，反汇编是唯一可信的来源。**
+
+### 坑二：`ImTextureID` 是纹理表的下标，不是 `UTexture*`
+
+第一次把 `reinterpret_cast<std::uint64_t>(texture)` 当 id 传进 `AddImage`，
+面板整块纯品红 `(255,0,255)` —— 那是标准缺纹理占位色。
+
+`FImGuiModule::ReleaseTexture` 的反汇编给出答案：
+
+```
+movslq 0x8(%rdx),%rax     ; handle.TextureId
+cmp    $0xffffffff,%eax   ; -1 = 无效
+cmp    0x638(%rbx),%eax   ; 与元素数比较，越界检查
+imul   $0xd0,%rax,%rcx    ; 0xD0 步长的数组下标
+```
+
+`FindTextureHandle` 同样：`mov 0x630(%r9),%r10` 取数组首址、`movslq 0x638(%r9),%rax`
+取元素数、`imul $0xd0` 步长线性扫描比对 `Name`。所以 id 是**这张表里的索引**（实测
+拿到的是 2），指针传进去远超表长，采样自然失败。
+
+### 坑三（会崩）：造出来的 `UTexture` 必须钉进 root set
+
+前两个坑修完后画面还是纯白 `(255,255,255)`（UE 默认纹理色），并且**约三分钟后崩**。
+崩栈（`Saved/Logs/Subnautica2.log:2821` 起）：
+
+```
+FName::ToString() [UnrealNames.cpp:3549]
+  ← FSlateRHIResourceManager::GetShaderResource() [SlateRHIResourceManager.cpp:641]
+  ← FSlateShaderResourceManager::GetResourceHandle()
+  ← FSlateRHIRenderer::GetResourceHandle() [SlateRHIRenderer.cpp:1422]
+  ← FTextureManager::FTextureEntry::GetResourceHandle() [TextureManager.cpp:164]
+  ← SImGuiWidget::OnPaint() [SImGuiWidget.cpp:709]
+```
+
+纹理表 `FTextureManager::TextureResources` 只存裸指针，而 `CreateTransient` 造出的
+`UTexture` 没有任何引用 —— 是 GC 眼里的垃圾。回收之后指针悬空，下一次
+`OnPaint` 摸到它就读野 `FName`。
+
+修法：`UObjectBaseUtility::SetInternalFlags(tex, RootSet)`（`EInternalObjectFlags::RootSet
+= 0x40000000`），在 `RegisterTexture` **之前**调用。加完这行，画面立刻正常且能连续
+跑 6 分钟以上不掉。
+
+「先白屏、再崩溃」这两个症状要一起看：白屏是资源还没建好，崩溃是它已经被拆了，
+**中间那三分钟是 GC 周期**。只盯白屏会以为是上传没成功。
+
+### 退路保留
+
+`Painter::addImage_` 故意**不**加入 `init()` 的 `ok` 判定。符号解析失败只是退回矩形
+路径（画面变糙但不空），不会让整个绘制层拒绝初始化。`drawBasemap` 先试
+`drawBasemapTextured`，返回 false 才走原来的合并矩形。
+
+## 大地图拖不动：钩子把移动吞了
+
+用户报的是三个症状：拖不动、拖动时画面轻微跳动、偶尔插出一个标记。日志显示它们
+是同一个原因。
+
+钩子（`src/ui/mousehook.cpp`）为了在面板上接管鼠标，吞掉了 `WM_LBUTTONDOWN`。
+当时顺手也吞了 `WM_MOUSEMOVE` —— 想法是「既然按下了，移动也别漏给游戏」。但
+WH_MOUSE_LL 吞掉移动事件后，**系统光标就冻结在按下点**，而钩子回调里
+`MSLLHOOKSTRUCT::pt` 在吞状态下只反映「冻结点 + 本次单帧那一点点相对位移」，
+不是累积位置。
+
+于是：慢速拖动每帧位移只有几 px，pt 在按下点附近 ±20 来回抖（实测 press #22
+拖了 6 秒，delta 全程 `(15,-6) (11,1) (5,4) (0,3) (-9,-1) (-14,-1)`）；快速甩时
+单帧位移大，pt 偶尔接近真实点（press #21 拖动期间只读到 `(-2,-4)`，松手却报出
+`moved (273, 33)`）。三个症状分别是：
+
+- **拖不动** —— centre 用错误坐标算，每次只挪几十厘米；
+- **跳动** —— delta 正负来回跳，地图跟着弹；
+- **误插标记** —— 松手那一帧 delta ≈ 0，被 `kClickSlopPx = 2.0f` 判成点击。
+
+修法不是改拖动算法，是**不吞移动**：只保留按下/抬起/滚轮的吞，`WM_MOUSEMOVE`
+一律放行。移动放行后系统光标正常走，`GetCursorPos` 和 pt 都是真值。随之删掉了
+`g_hookCursorX/Y/Ms/Valid` 四个原子、`kHookCursorFreshMs = 250` 的新鲜窗口、
+poll 里的回退分支 —— 这些全是为了给「被冻结的坐标」打补丁，源头修掉就没用了。
+
+「拖地图时视角跟着转」由既有的 `SetIgnoreLookInput` 门控覆盖（日志
+`gate: drag began` → `look input locked` → `drag ended` → `look input unlocked`
+成对无遗漏），不需要靠吞移动来挡。
+
+### 教训：脚本测不出这个问题
+
+`tools/_drag2.py` 用 SendInput 绝对移动、单次位移 300 px，pt 恰好能反映出真实
+位置，所以脚本一路「没问题」，用户手动就坏。**脚本与真实鼠标有系统性差异时，
+脚本的绿是假的。** 后来补的 `tools/_drag5.py`（100 步、每步 1/100 位移、
+每步 sleep 0.02）才复现出慢拖场景。
+
+```
+SetCursorPos(x0, y0) → mouse_event(0x0002) → 100 × (SetCursorPos + sleep 0.02) → mouse_event(0x0004)
+```
+
