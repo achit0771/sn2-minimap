@@ -66,7 +66,7 @@ int main(int argc, char** argv) {
     }
 
     checkTrue("six rungs", map.mipCount() == 6);
-    checkTrue("palette has 64 entries", map.paletteCount() == 64);
+    checkTrue("palette has 256 entries", map.paletteCount() == 256);
 
     // The palette's channel order. This is the one property of the map that no
     // other check in this file can catch: a swapped red and blue still yields 64
@@ -91,9 +91,9 @@ int main(int argc, char** argv) {
                                           (static_cast<uint32_t>(head[13]) << 8) |
                                           (static_cast<uint32_t>(head[14]) << 16) |
                                           (static_cast<uint32_t>(head[15]) << 24);
-            checkTrue("header palette count matches the reader", paletteCount == 64);
+            checkTrue("header palette count matches the reader", paletteCount == 256);
 
-            unsigned char rgb[64 * 3] = {0};
+            unsigned char rgb[256 * 3] = {0};
             const size_t want = paletteCount * 3;
             const bool bodyOk = std::fread(rgb, 1, want, raw) == want;
             checkTrue("the palette body reads", bodyOk);

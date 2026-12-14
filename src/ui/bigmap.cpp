@@ -94,7 +94,11 @@ constexpr int kMaxMergeAttempts = 6;
 // the whole 3276 m square in a 1600 px panel with a little to spare; the close
 // end is past the finest rung (1.6 m per texel), where zooming further would only
 // enlarge texels.
-constexpr double kMinMetresPerPixel = 0.05;
+// The basemap texture is 4096 texels over 3276.8 m, i.e. 0.8 m per texel. At
+// 0.05 m per pixel one texel is blown up 16x, which reads as mush no matter how
+// fine the asset is, so the zoom stops where the texture still has detail to
+// show (one texel per four screen pixels).
+constexpr double kMinMetresPerPixel = 0.2;
 constexpr double kMaxMetresPerPixel = 3.0;
 
 // One wheel notch multiplies the scale by this. 1.2 is about four notches per

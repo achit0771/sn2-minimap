@@ -30,13 +30,13 @@
 namespace sn2mm {
 namespace {
 
-// The rung to upload. 4096 is the finest the asset carries (1.6 m per texel,
-// 67 MB once expanded to BGRA) and 1024 is 4.2 MB but only 3.2 m per texel.
-// 2048 sits between: 16.7 MB, 1.6 m per texel over a 3276.8 m map, which is
-// finer than the panel can resolve at the default zoom (one texel per 1.5
-// screen pixels) and still under the point where the upload is a visible
-// stall.
-constexpr int kUploadMip = 4;  // 2048 x 2048
+// The rung to upload. 4096 is the finest the asset carries: 0.8 m per texel
+// over the 3276.8 m map, 67 MB once expanded to BGRA. The old choice was 2048
+// (16.7 MB, 1.6 m per texel), which looked flat next to the wiki map because
+// the panel can zoom to 0.2 m per pixel -- one texel then covers eight screen
+// pixels. The upload is a one-off CreateTransient on first draw, so the cost
+// is a single stall at startup rather than per-frame bandwidth.
+constexpr int kUploadMip = 5;  // 4096 x 4096
 
 // BGRA8. Confirmed from the format table the factory indexes.
 constexpr int kPixelFormatBGRA8 = 2;
@@ -102,7 +102,7 @@ void MapTexture::ensure() {
         return;
     }
     if (kUploadMip >= map.mipCount()) {
-        error_ = "asset has no mip 4";
+        error_ = "asset has too few mips";
         SN2MM_WARN("basemap texture: %s; keeping rectangles", error_.c_str());
         return;
     }
@@ -135,17 +135,25 @@ void MapTexture::ensure() {
         return;
     }
 
-    // Expand the palette. The asset stores R,G,B triples and the texture wants
-    // B,G,R,A, so the byte order flips here - the same flip paletteColour does
-    // for the rectangle path, which the shipped file was measured against.
+    // Expand the palette. The asset stores R,G,B triples and the texture is
+    // declared BGRA8, so byte 0 is read by the GPU as blue: the red and blue
+    // bytes have to swap here or the map is painted with its channels exchanged.
+    //
+    // This was wrong for months and nothing caught it, because a swapped map is
+    // still a plausible map - it just is not this one. The wiki's sand came out
+    // pale blue and its ocean came out brown. Measured on a 2464x1504 panel
+    // screenshot, sampling 2485 pixels at the player's own view scale against
+    // tools/wikimap/simple.webp: mean absolute channel error 32.80 as R,G,B and
+    // 10.66 as B,G,R. paletteColour() below always had this right - it packs
+    // 0xAABBGGRR by hand - so only the texture path was affected.
     const size_t pixels = static_cast<size_t>(texels) * static_cast<size_t>(texels);
     std::vector<unsigned char> bgra(pixels * 4);
     for (size_t i = 0; i < pixels; ++i) {
         const unsigned char* rgb = palette + static_cast<size_t>(indices[i]) * 3;
         unsigned char* out = bgra.data() + i * 4;
-        out[0] = rgb[0];
+        out[0] = rgb[2];
         out[1] = rgb[1];
-        out[2] = rgb[2];
+        out[2] = rgb[0];
         out[3] = 255;
     }
 

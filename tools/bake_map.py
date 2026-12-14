@@ -80,7 +80,12 @@ MIP_SIZES = (128, 256, 512, 1024, 2048, 4096)
 # buy nothing: the source is one image, and a shared palette means a cell that
 # is the same water at two zoom levels is the same index, so the seams between
 # rungs do not show up as colour steps.
-PALETTE_COLORS = 64
+# 256 rather than 64: the source carries ~400k distinct colours, and a 64-entry
+# palette flattens the seabed into visible bands. Measured against a 2048 BOX
+# downsample, mean absolute channel error is 4.14/255 at 64 colours and 2.07 at
+# 256. The index is 8 bits either way, so the asset only grows by the palette
+# itself (192 -> 768 bytes).
+PALETTE_COLORS = 256
 
 # Categories drive the colour of a wiki dot. The game's own scanner supplies the
 # live markers; these are the static ones a player wants to see from the start
