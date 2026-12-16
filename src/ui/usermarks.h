@@ -64,6 +64,9 @@ public:
     bool remove(int index);
     bool setLabel(int index, int label);
     bool setColour(int index, int colour);
+    // Drops every mark in this save and returns how many were removed. A store
+    // that is already empty is left untouched (returns 0, no write).
+    int clear();
 
     // Writes the whole list. Called after every change: the file is a few
     // hundred bytes and losing a mark to a crash is worse than the write.

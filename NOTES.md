@@ -836,6 +836,27 @@ ImGui 确实切出了 2 个 command（`cmd 2 curidx 15446`），但第二个 com
 `M` 打开后点一下就落一个点，再点同一个点是**选中**它（半径 `bigMapMarkHitPx`，默认 12 px，
 单位是像素不是米 —— 标记是靠把光标放上去来挑的，所以命中范围该跟屏幕走，不跟距离走）。
 选中后 `R` 循环 12 个预设名、`F` 循环 8 个颜色、`Delete` 删除、`Esc` 只清选中不关图。
+标记圆点 `kUserMarkDotPx = 8` px（原来 5 px，用户报「太小了」后放大；命中半径独立，仍是 12 px）。
+
+### 坐标点管理列表（`L`）
+
+大地图内按 `L` 开关右侧 460 px 宽（最多占面板一半）的列表：标题显示总数，每行画色点、
+`#编号 名字 x,y`（米）和一个「删除」按钮，超出可视行数一页最多 15 行并显示 `a-b / n`。
+列表和大地图地点标签的字号统一为 `kMarkListFontScale` / `kMapLabelScale` = 1.7×
+（13 px→约 22 px，对齐右下角「实验性版本」的 22 px 字高；行高 38、表头 40、页脚 46、
+删除按钮宽 70、清空按钮宽 220，均按 1.7× 文本重新定过）。
+点行选中（同步地图上的选中态并打日志 `marks: selected #i (list)`），点「删除」直接
+`userMarks().remove(index)`。底部「清空全部 (n)」是两段确认：第一次点击武装并把
+`markListClearUntil` 设为 `now + 3000` ms，3 秒内再点才调 `userMarks().clear()`，
+期间文字变「确认清空」，点列表别处或关闭列表会取消武装。
+
+点击归属：`markListOpen` 时按下若落在列表矩形内，`bigMapTick` 置 `clickListOwned=true`
+且不启动拖拽；释放时置 `clickPending=true, clickFromList=true`，`bigMapConsumeClick`
+据此把这次点击整笔交给列表（即使松开时光标已飘出列外），不再落到地图上插标记。列表上
+的滚轮只滚列表、不缩放地图。`Esc` 在有选中或列表打开时同时清选中并关列表。
+
+测试：`tools/test_usermarks.cpp` 新增 `clear()` 块（清空后文件仅剩头行、重载 0 条、空表
+再清返回 0）；`ctest` 12/12 通过。
 
 ### 为什么不是一条 JSON 数组
 
@@ -1270,3 +1291,17 @@ poll 里的回退分支 —— 这些全是为了给「被冻结的坐标」打�
 SetCursorPos(x0, y0) → mouse_event(0x0002) → 100 × (SetCursorPos + sleep 0.02) → mouse_event(0x0004)
 ```
 
+
+### 教训：字号放大后整帧撕裂（2026-12-16）
+
+大地图 / 标记列表字号从 13 px 放大到 1.7×（22 px）后，画面出现灰色大三角和横向拖影。
+根因是 CJK 走 GDI 位图、每个水平像素 run 发一个矩形（4 顶点），成本按面积涨：
+13 px 时 700 顶点/4 字标签，22 px 时实测 ~2030；40 个标签直接爆 65535 的 16 位索引上限。
+另有大图之后游戏 HUD/loader 还要画 14k–15.7k 顶点（日志 `drawlist: vtx` 与大图 total 差值）。
+
+修法：
+- `src/ui/bigmap.cpp` 常量 `kHudVertexReserve = 16000`，标签预算 = `(headroom - 保留) / (700 * scale²)`，
+  每个标签画前再按 `textCjkVertexEstimate()` 复核；
+- `src/render/draw.cpp` `Painter::textCjkVertexEstimate()` + `textCjk()` 入口硬守卫，
+  headroom 不够就整段丢字，绝不越过 65535（溢出是静默的，只表现为花屏）；
+- 保留 1.7× 字号，同时显示的标签数随预算自动减少。

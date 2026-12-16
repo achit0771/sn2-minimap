@@ -66,6 +66,18 @@ struct BigMapState {
     float panelWidth = 0.0f;
     float panelHeight = 0.0f;
     int pressedCount = 0;
+    // The "manage marks" list panel (L). Scroll is in rows, not pixels, because
+    // rows have a fixed height and the list is the only thing that scrolls.
+    bool markListOpen = false;
+    int markListScroll = 0;
+    // GetTickCount64() deadline of the "click again to clear everything" state.
+    // Zero means the button is in its normal, first-click state.
+    unsigned long long markListClearUntil = 0;
+    // True while the current press started inside the mark-list column. The
+    // release then goes to the list (select/delete/clear) and never to the map,
+    // so a click on a row cannot also drop a mark underneath the column.
+    bool clickListOwned = false;
+    bool clickFromList = false;
 };
 
 BigMapState& bigMap();

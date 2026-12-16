@@ -399,6 +399,15 @@ bool UserMarkStore::remove(int index) {
     return true;
 }
 
+int UserMarkStore::clear() {
+    const int removed = count_;
+    if (removed <= 0) return 0;
+    count_ = 0;
+    save();
+    SN2MM_INFO("marks: cleared %d marks", removed);
+    return removed;
+}
+
 bool UserMarkStore::setLabel(int index, int label) {
     if (index < 0 || index >= count_) return false;
     marks_[index].label = clampIndex(label, kUserMarkLabelCount);

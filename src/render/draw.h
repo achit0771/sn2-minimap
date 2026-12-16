@@ -77,6 +77,15 @@ public:
     void textCjk(float x, float y, ImU32 col, const char* utf8, float size);
     float textCjkWidth(const char* utf8, float size) const;
 
+    // Upper-bound on the vertices one textCjk() call will emit. The CJK path
+    // fills one rectangle (4 vertices) per horizontal run of set pixels, so a
+    // glyph costs on the order of size*size vertices. Callers that draw a
+    // variable number of labels ask this before spending the frame's budget,
+    // and textCjk() itself refuses to draw when the frame's headroom is below
+    // this estimate - the 16-bit index limit is silent and its overflow shows
+    // up as a torn frame, which is strictly worse than a missing label.
+    int textCjkVertexEstimate(const char* utf8, float size) const;
+
     // The size AddText would use on its own, refreshed every frame.
     float baseTextSize() const { return baseTextSize_; }
 

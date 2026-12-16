@@ -202,6 +202,25 @@ int main() {
         check("the removal was written", reloaded.count() == 2);
     }
 
+    // --- clear drops every mark and writes the header-only file -------------
+    {
+        UserMarkStore store;
+        store.bindTo("cleared", directory.c_str());
+        store.add(1.0, 2.0, 0.0);
+        store.add(3.0, 4.0, 0.0);
+        check("two marks before clear", store.count() == 2);
+        check("clear reports the number removed", store.clear() == 2);
+        check("clear leaves the list empty", store.count() == 0);
+        check("clear on an empty list does nothing", store.clear() == 0);
+
+        UserMarkStore reloaded;
+        reloaded.bindTo("cleared", directory.c_str());
+        check("clear was written to disk", reloaded.count() == 0);
+        const std::string text = readFile(markPath(directory, "cleared"));
+        check("the header survives the clear", text.rfind("{\"v\":1", 0) == 0);
+        check("no mark lines survive the clear", text.find("\"x\"") == std::string::npos);
+    }
+
     // --- a full list refuses to add ----------------------------------------
     {
         UserMarkStore store;

@@ -411,12 +411,41 @@ bool needsCjk(const char* utf8) {
     return false;
 }
 
+int Painter::textCjkVertexEstimate(const char* utf8, float size) const {
+    if (utf8 == nullptr || *utf8 == 0) {
+        return 0;
+    }
+    int cjk = 0;
+    int ascii = 0;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(utf8); *p != 0; ++p) {
+        if (*p < 0x80) {
+            ++ascii;
+        } else if ((*p & 0xC0) != 0x80) {
+            // Lead byte of a multi-byte sequence: one glyph, counted once.
+            ++cjk;
+        }
+    }
+    // Measured on the shipped build: ~700 vertices per 4-glyph CJK label at
+    // 13 px, ~2030 at 1.7x (22 px). That is ~size^2 per glyph. 1.1x margin
+    // because dense glyphs (圈, 圖) have more runs than average. ASCII goes
+    // through the game's font atlas and costs ~18 vertices per character.
+    const float s = size > 1.0f ? size : 1.0f;
+    const int perGlyph = static_cast<int>(s * s * 1.1f);
+    return cjk * perGlyph + ascii * 18;
+}
+
 void Painter::textCjk(float x, float y, ImU32 col, const char* utf8, float size) {
     if (!ready() || utf8 == nullptr || *utf8 == '\0') {
         return;
     }
     if (!needsCjk(utf8)) {
         textSized(x, y, col, utf8, size);
+        return;
+    }
+    // Hard guard: never let a label push the frame past ImGui's 16-bit index
+    // limit. Overflow is silent and tears the whole frame (see beginFrame),
+    // so dropping the label is the better failure mode.
+    if (vertexHeadroom() < textCjkVertexEstimate(utf8, size)) {
         return;
     }
     RunContext ctx{this, col};

@@ -119,7 +119,35 @@ constexpr float kClickSlopPx = 2.0f;
 
 // The user mark's dot. Fixed, unlike the disc's markers, which scale with
 // distance: this map has a single zoom and a mark is a place, not a contact.
-constexpr float kUserMarkDotPx = 5.0f;
+constexpr float kUserMarkDotPx = 8.0f;
+
+// Text on the map. The player compares against the game's own HUD line
+// ("实验性版本", 22 px tall on a 2560x1600 window); the base font here is 13 px,
+// so ~1.7x puts point names and the manage list at that size.
+constexpr float kMapLabelScale = 1.7f;
+
+// Vertices the game's own HUD and the loader draw after the big map in the same
+// frame (measured 14k-15.7k on the shipped build). Text drawn by this panel
+// must leave that much headroom alone: 65535 is the hard 16-bit index ceiling
+// for the whole frame and overflow tears it.
+constexpr int kHudVertexReserve = 16000;
+
+// The panel, and the manage-marks column drawn over its right edge.
+//
+// The list is drawn over the map rather than beside it: shrinking the map would
+// move every mark on screen and the panel is meant to be a tool opened over the
+// map, not a different map. It does mean the column covers the right-hand part
+// of the panel; a click there is consumed by the list, not by the map.
+constexpr float kMarkListWidthPx = 460.0f;
+constexpr float kMarkListRowPx = 38.0f;
+constexpr float kMarkListStatusReservePx = 58.0f;
+constexpr int kMarkListMaxRows = 15;
+constexpr float kMarkListHeaderPx = 40.0f;
+constexpr float kMarkListFooterPx = 46.0f;
+constexpr float kMarkListFontScale = 1.7f;
+constexpr float kMarkListDeleteW = 70.0f;
+constexpr float kMarkListClearW = 220.0f;
+constexpr unsigned long long kMarkListClearArmMs = 3000;  // "click again" window
 
 struct Panel {
     float x0;
@@ -132,6 +160,51 @@ Panel panelFor(const Painter& painter) {
     const float w = painter.width();
     const float h = painter.height();
     return Panel{kMarginPx, kMarginPx, w - kMarginPx, h - kMarginPx};
+}
+
+struct MarkListLayout {
+    float x0;
+    float y0;
+    float x1;
+    float y1;
+    float listTop;
+    float listBottom;
+    int rowsVisible;
+};
+
+MarkListLayout markListLayout(const Panel& panel) {
+    const float width = std::min(kMarkListWidthPx, (panel.x1 - panel.x0) * 0.5f);
+    const float x0 = panel.x1 - width;
+    const float y0 = panel.y0;
+    const float x1 = panel.x1;
+    const float y1 = std::max(y0 + kMarkListHeaderPx + kMarkListFooterPx + kMarkListRowPx,
+                              panel.y1 - kMarkListStatusReservePx);
+    const float listTop = y0 + kMarkListHeaderPx;
+    const float listBottom = y1 - kMarkListFooterPx;
+    int rows = static_cast<int>((listBottom - listTop) / kMarkListRowPx);
+    if (rows < 0) rows = 0;
+    if (rows > kMarkListMaxRows) rows = kMarkListMaxRows;
+    return MarkListLayout{x0, y0, x1, y1, listTop, listBottom, rows};
+}
+
+bool markListContains(const MarkListLayout& layout, float x, float y) {
+    return x >= layout.x0 && x <= layout.x1 && y >= layout.y0 && y <= layout.y1;
+}
+
+// Row i's top edge on screen, or a huge value when it is scrolled out. The one
+// place the list's geometry is written down, so draw and hit-test cannot drift.
+float markListRowTop(const MarkListLayout& layout, int row, int scroll) {
+    return layout.listTop + static_cast<float>(row - scroll) * kMarkListRowPx;
+}
+
+// Clamps scroll so the last page is always full where possible, and never
+// leaves the list scrolled past its end after a delete.
+void clampMarkListScroll(const MarkListLayout& layout) {
+    const int count = userMarks().count();
+    int maxScroll = count - layout.rowsVisible;
+    if (maxScroll < 0) maxScroll = 0;
+    if (g_state.markListScroll > maxScroll) g_state.markListScroll = maxScroll;
+    if (g_state.markListScroll < 0) g_state.markListScroll = 0;
 }
 
 // The view's centre in world centimetres, resolved for this frame: a following
@@ -475,22 +548,22 @@ void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centr
     }
 
     const bool label = metresPerPixel <= kLabelMetresPerPixel;
-    const float size = p.baseTextSize();
+    const float size = p.baseTextSize() * kMapLabelScale;
     int drawn = 0;
 
-    // Every label costs roughly 600 vertices: the CJK text path rasterises each
-    // glyph through GDI and emits one rectangle per horizontal pixel run, so a
-    // five-character name at 13 px is hundreds of quads. Measured 2026-12-13:
-    // 40 labels were 23912 of the frame's 52994 vertices - more than the entire
-    // basemap. The cap below is the config's, but it is also clamped by what the
-    // frame can still take, because a label that pushes the total past 65535
-    // does not just lose itself: ImGui drops everything after it and the panel
-    // tears.
-    constexpr int kLabelVertexCost = 700;
+    // Every label costs roughly 600 vertices at 13 px (CJK text path rasterises
+    // each glyph through GDI and emits one rectangle per horizontal pixel run).
+    // The labels are scaled to kMapLabelScale (1.7x), and the run count grows
+    // with the glyph area, so the cost scales with the SQUARE of the scale:
+    // 700 * 1.7^2 ~= 2023 per 4-glyph label (measured: 2030 at 22 px).
+    // The frame after the big map still draws the game's HUD and the loader -
+    // measured 14k-15.7k vertices - so that headroom is reserved and never
+    // handed to labels: without it the frame overflows 65535 and tears.
+    const int labelVertexCost = static_cast<int>(700.0f * kMapLabelScale * kMapLabelScale);
     int labelBudget = cfg.bigMapMaxLabels;
-    const int headroom = p.vertexHeadroom();
+    const int headroom = p.vertexHeadroom() - kHudVertexReserve;
     if (headroom > 0) {
-        labelBudget = std::min(labelBudget, headroom / kLabelVertexCost);
+        labelBudget = std::min(labelBudget, headroom / labelVertexCost);
     } else {
         labelBudget = 0;
     }
@@ -515,7 +588,8 @@ void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centr
         // colour alone separates a point from the basemap.
         p.circleFilled(sx, sy, 3.0f, colour);
 
-        if (label && drawn < labelBudget) {
+        if (label && drawn < labelBudget &&
+            p.vertexHeadroom() - kHudVertexReserve >= p.textCjkVertexEstimate(point.name.c_str(), size)) {
             p.textCjk(sx + 5.0f, sy - size * 0.5f, 0xFFE8E8E8u, point.name.c_str(), size);
             ++drawn;
         }
@@ -538,7 +612,7 @@ void drawUserMarks(Painter& p, const Panel& panel, double centreX, double centre
     }
 
     const bool label = metresPerPixel <= kLabelMetresPerPixel;
-    const float size = p.baseTextSize();
+    const float size = p.baseTextSize() * kMapLabelScale;
 
     for (int i = 0; i < store.count(); ++i) {
         const UserMark& mark = store.at(i);
@@ -561,7 +635,11 @@ void drawUserMarks(Painter& p, const Panel& panel, double centreX, double centre
             p.circle(sx, sy, kUserMarkDotPx + 4.0f, 0xFFFFFFFFu, 2.0f);
         }
 
-        if (label) {
+        if (label &&
+            p.vertexHeadroom() - kHudVertexReserve >=
+                p.textCjkVertexEstimate(kUserMarkLabel[mark.label < kUserMarkLabelCount
+                                                           ? mark.label
+                                                           : (kUserMarkLabelCount - 1)], size)) {
             const char* name = kUserMarkLabel[mark.label < kUserMarkLabelCount
                                                   ? mark.label
                                                   : (kUserMarkLabelCount - 1)];
@@ -683,7 +761,7 @@ void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, doubl
     const double spanM = (panel.x1 - panel.x0) * metresPerPixel;
     std::snprintf(line, sizeof(line),
                   "M  关闭     滚轮  缩放     拖拽  平移     C  回到我    点击  插标记"
-                  "     横向 %.0f 米",
+                  "     L  标记列表     横向 %.0f 米",
                   spanM);
     p.textCjk(panel.x0 + 12.0f, panel.y1 - strip + 6.0f, cfg.colText, line, size);
 
@@ -715,6 +793,173 @@ void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, doubl
     }
 }
 
+// The manage-marks column: one row per mark with its colour, name and
+// coordinates, a delete button on each row, and a clear-all button in the
+// footer. Drawn last so it sits above the map, the frame and the status strip.
+void drawMarkList(Painter& p, const Panel& panel, const Config& cfg) {
+    if (!g_state.markListOpen) {
+        return;
+    }
+    const MarkListLayout layout = markListLayout(panel);
+    clampMarkListScroll(layout);
+    const UserMarkStore& store = userMarks();
+    const float size = p.baseTextSize() * kMarkListFontScale;
+    const float small = p.baseTextSize() * kMarkListFontScale;
+
+    p.rectFilled(layout.x0, layout.y0, layout.x1, layout.y1, 0xF0101418u);
+    p.rect(layout.x0, layout.y0, layout.x1, layout.y1, cfg.colBorder, 2.0f);
+
+    char head[96];
+    std::snprintf(head, sizeof(head), "坐标点管理  共 %d 个", store.count());
+    p.textCjk(layout.x0 + 10.0f, layout.y0 + 9.0f, cfg.colText, head, size);
+
+    // Rows. Out-of-view rows are skipped rather than clipped: the list can hold
+    // 200 marks and drawing them all would spend the frame's vertex budget.
+    for (int row = 0; row < layout.rowsVisible; ++row) {
+        const int index = g_state.markListScroll + row;
+        if (index >= store.count()) {
+            break;
+        }
+        const float top = markListRowTop(layout, index, g_state.markListScroll);
+        const float bottom = top + kMarkListRowPx;
+        const UserMark& mark = store.at(index);
+        const uint32_t colour = kUserMarkColour[mark.colour < kUserMarkColourCount
+                                                   ? mark.colour
+                                                   : (kUserMarkColourCount - 1)];
+        const int labelIndex =
+            mark.label < kUserMarkLabelCount ? mark.label : (kUserMarkLabelCount - 1);
+
+        if (index == g_state.selected) {
+            p.rectFilled(layout.x0 + 2.0f, top, layout.x1 - 2.0f, bottom, 0xFF2A3A44u);
+        }
+        const float cy = top + kMarkListRowPx * 0.5f;
+        p.circleFilled(layout.x0 + 20.0f, cy, 8.0f, colour);
+        p.circle(layout.x0 + 20.0f, cy, 8.0f, 0xFF101010u, 1.5f);
+
+        char rowLine[160];
+        std::snprintf(rowLine, sizeof(rowLine), "#%d %s  %.0f, %.0f", index,
+                      kUserMarkLabel[labelIndex], mark.xCm / 100.0, mark.yCm / 100.0);
+        p.textCjk(layout.x0 + 34.0f, top + 8.0f, cfg.colText, rowLine, small);
+
+        // The delete button is a fixed slot at the right edge of the row.
+        const float bx0 = layout.x1 - kMarkListDeleteW - 8.0f;
+        const float bx1 = layout.x1 - 8.0f;
+        p.rectFilled(bx0, top + 3.0f, bx1, bottom - 3.0f, 0xFF3A1A1Au);
+        p.rect(bx0, top + 3.0f, bx1, bottom - 3.0f, 0xFF905050u, 1.0f);
+        const float delW = p.textCjkWidth("删除", small);
+        p.textCjk(bx0 + (kMarkListDeleteW - delW) * 0.5f, top + 8.0f, 0xFFE0A0A0u, "删除",
+                  small);
+    }
+
+    // The manage-marks column's footer button (clear all). Its geometry is fixed
+    // so the click path can hit-test it without asking for a text measurement.
+    const float clearX0 = layout.x0 + 8.0f;
+    const float clearX1 = clearX0 + kMarkListClearW;
+    const float clearY0 = layout.y1 - kMarkListFooterPx + 3.0f;
+    const float clearY1 = layout.y1 - 6.0f;
+    const bool armed = g_state.markListClearUntil != 0 &&
+                       GetTickCount64() < g_state.markListClearUntil;
+    const uint32_t clearFill = armed ? 0xFF6A2020u : 0xFF2A2020u;
+    const uint32_t clearBorder = armed ? 0xFFE06060u : 0xFF705050u;
+    p.rectFilled(clearX0, clearY0, clearX1, clearY1, clearFill);
+    p.rect(clearX0, clearY0, clearX1, clearY1, clearBorder, 1.0f);
+    const char* clearLabel = armed ? "确认清空" : nullptr;
+    char clearText[64];
+    if (!armed) {
+        std::snprintf(clearText, sizeof(clearText), "清空全部 (%d)", store.count());
+        clearLabel = clearText;
+    }
+    const float clearW = p.textCjkWidth(clearLabel, small);
+    p.textCjk(clearX0 + (kMarkListClearW - clearW) * 0.5f, clearY0 + 7.0f,
+              armed ? 0xFFFFD0D0u : 0xFFE0C0C0u, clearLabel, small);
+
+    if (store.count() > layout.rowsVisible) {
+        char page[48];
+        std::snprintf(page, sizeof(page), "%d-%d / %d",
+                      g_state.markListScroll + 1,
+                      std::min(store.count(), g_state.markListScroll + layout.rowsVisible),
+                      store.count());
+        const float w = p.textCjkWidth(page, small);
+        p.textCjk(layout.x1 - 10.0f - w, clearY0 + 7.0f, cfg.colText, page, small);
+    }
+}
+
+// What a click inside the manage-marks column hit. Returns true when the click
+// belonged to the list (and must not fall through to the map, which would drop a
+// new mark underneath the panel).
+bool markListClick(const Panel& panel, float x, float y) {
+    if (!g_state.markListOpen) {
+        return false;
+    }
+    const MarkListLayout layout = markListLayout(panel);
+    if (!markListContains(layout, x, y)) {
+        return false;
+    }
+    clampMarkListScroll(layout);
+    const unsigned long long now = GetTickCount64();
+
+    // The clear-all button: first click arms, a second click within the window
+    // clears. A single click must not erase 200 marks by accident.
+    const float clearX0 = layout.x0 + 8.0f;
+    const float clearX1 = clearX0 + kMarkListClearW;
+    const float clearY0 = layout.y1 - kMarkListFooterPx + 3.0f;
+    const float clearY1 = layout.y1 - 6.0f;
+    if (x >= clearX0 && x <= clearX1 && y >= clearY0 && y <= clearY1) {
+        if (g_state.markListClearUntil != 0 && now < g_state.markListClearUntil) {
+            const int removed = userMarks().clear();
+            g_state.selected = -1;
+            g_state.markListScroll = 0;
+            g_state.markListClearUntil = 0;
+            SN2MM_INFO("marks: clear all removed %d", removed);
+        } else {
+            g_state.markListClearUntil = now + kMarkListClearArmMs;
+            SN2MM_INFO("marks: clear all armed for %llu ms", kMarkListClearArmMs);
+        }
+        return true;
+    }
+    // Clicking elsewhere cancels a pending clear.
+    g_state.markListClearUntil = 0;
+
+    if (y < layout.listTop || y > layout.listBottom) {
+        return true;  // header, footer margin: swallow, nothing to do
+    }
+    const int row = static_cast<int>((y - layout.listTop) / kMarkListRowPx);
+    const int index = g_state.markListScroll + row;
+    if (row < 0 || row >= layout.rowsVisible || index >= userMarks().count()) {
+        return true;
+    }
+    const float top = markListRowTop(layout, index, g_state.markListScroll);
+    const float bx0 = layout.x1 - kMarkListDeleteW - 8.0f;
+    const float bx1 = layout.x1 - 8.0f;
+    if (x >= bx0 && x <= bx1 && y >= top && y <= top + kMarkListRowPx) {
+        userMarks().remove(index);
+        if (g_state.selected == index) {
+            g_state.selected = -1;
+        } else if (g_state.selected > index) {
+            --g_state.selected;  // everything after the hole shifted down
+        }
+        clampMarkListScroll(layout);
+        SN2MM_INFO("marks: removed #%d (list)", index);
+        return true;
+    }
+    g_state.selected = index;
+    SN2MM_INFO("marks: selected #%d (list)", index);
+    return true;
+}
+
+void markListWheel(const Panel& panel, float x, float y, float wheel) {
+    if (!g_state.markListOpen || wheel == 0.0f) {
+        return;
+    }
+    const MarkListLayout layout = markListLayout(panel);
+    if (!markListContains(layout, x, y)) {
+        return;
+    }
+    const int step = wheel > 0.0f ? -1 : 1;
+    g_state.markListScroll += step;
+    clampMarkListScroll(layout);
+}
+
 }  // namespace
 
 // Defined with the rest of the key polling, below: it clears the latched
@@ -738,6 +983,9 @@ void bigMapToggle() {
         // target, and reopening the map to a mark still ringed with its key hints
         // would suggest a mode the player never entered.
         g_state.selected = -1;
+        g_state.markListOpen = false;
+        g_state.markListScroll = 0;
+        g_state.markListClearUntil = 0;
         if (g_state.metresPerPixel <= 0.0) {
             g_state.metresPerPixel = 1.0;
         }
@@ -756,14 +1004,25 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
     if (!g_state.open) {
         return;
     }
+    if (g_state.markListOpen && pointer.valid) {
+        // A wheel over the list scrolls it and must not zoom the map underneath,
+        // so this is checked before the map's own wheel handling.
+        if (pointer.wheel != 0.0f) {
+            const Panel panel = panelFromState();
+            markListWheel(panel, pointer.x, pointer.y, pointer.wheel);
+        }
+    }
 
     // Zoom first: the pan below is expressed in pixels and converted with the
     // scale, so acting on the new scale for this frame's motion is the ordering a
     // player expects (they scroll and drag in the same gesture).
     if (pointer.valid && pointer.wheel != 0.0f) {
-        g_state.metresPerPixel *= std::pow(kZoomStep, -static_cast<double>(pointer.wheel));
-        g_state.metresPerPixel =
-            std::clamp(g_state.metresPerPixel, kMinMetresPerPixel, kMaxMetresPerPixel);
+        const Panel panel = panelFromState();
+        if (!(g_state.markListOpen && markListContains(markListLayout(panel), pointer.x, pointer.y))) {
+            g_state.metresPerPixel *= std::pow(kZoomStep, -static_cast<double>(pointer.wheel));
+            g_state.metresPerPixel =
+                std::clamp(g_state.metresPerPixel, kMinMetresPerPixel, kMaxMetresPerPixel);
+        }
         // Zoom is about the centre, not the cursor. Cursor-anchored zoom needs
         // the pointer to stay put while the wheel turns, which is true on a
         // trackpad and not on a mouse; centring is the behaviour that is never
@@ -780,6 +1039,20 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
     }
 
     if (pointer.pressed[0]) {
+        // A press inside the manage-marks column belongs to the list, not the
+        // map: without this, clicking a row's delete button would also start a
+        // pan and drop a mark on release.
+        const Panel panel = panelFromState();
+        if (g_state.markListOpen && markListContains(markListLayout(panel), pointer.x, pointer.y)) {
+            g_state.pressedCount = -1;  // marks a press owned by the list
+            g_state.dragging = false;
+            g_state.pressX = pointer.x;
+            g_state.pressY = pointer.y;
+            g_state.clickPending = false;
+            g_state.clickListOwned = true;
+            return;
+        }
+        g_state.clickListOwned = false;
         g_state.dragging = true;
         g_state.dragStartX = pointer.x;
         g_state.dragStartY = pointer.y;
@@ -821,6 +1094,15 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
                 g_state.clickX = pointer.x;
                 g_state.clickY = pointer.y;
             }
+        } else if (g_state.clickListOwned) {
+            // A press that started inside the mark list: its release is a list
+            // click (row select/delete/clear-all), never a map click - even if
+            // the cursor drifted off the column before release.
+            g_state.clickPending = true;
+            g_state.clickX = pointer.x;
+            g_state.clickY = pointer.y;
+            g_state.clickListOwned = false;
+            g_state.clickFromList = true;
         }
         g_state.dragging = false;
     }
@@ -871,6 +1153,7 @@ void bigMapDraw(Painter& painter, const PlayerState& player, const MarkerSnapsho
     painter.rect(panel.x0, panel.y0, panel.x1, panel.y1, cfg.colBorder, 2.0f);
     drawStatus(painter, panel, player, centreX, centreY, g_state.metresPerPixel, cfg);
     drawBearing(painter, panel, player, markers, cfg);
+    drawMarkList(painter, panel, cfg);
 
     if (traceStages) {
         const int total = painter.drawListStats().vertices;
@@ -930,7 +1213,7 @@ bool markKeyPressed(int vk) {
 // R and F are checked without their key-up state because a latched bit survives
 // any number of releases; the poll is the only thing that clears it.
 void drainMarkKeys() {
-    static const int kKeys[] = {VK_ESCAPE, VK_DELETE, 'R', 'F'};
+    static const int kKeys[] = {VK_ESCAPE, VK_DELETE, 'R', 'F', 'L'};
     for (int vk : kKeys) {
         GetAsyncKeyState(vk);
     }
@@ -1007,7 +1290,17 @@ bool bigMapConsumeClick(Painter& painter, const PlayerState& player) {
     }
     const float x = g_state.clickX;
     const float y = g_state.clickY;
+    const bool fromList = g_state.clickFromList;
     g_state.clickPending = false;
+    g_state.clickFromList = false;
+    if (!painter.ready() || !g_state.open) {
+        return true;
+    }
+    const Panel panel = panelFor(painter);
+    if (g_state.markListOpen && (fromList || markListContains(markListLayout(panel), x, y))) {
+        markListClick(panel, x, y);
+        return true;
+    }
     bigMapClick(painter, player, x, y);
     return true;
 }
@@ -1021,14 +1314,27 @@ bool bigMapMarkKeys() {
     const bool haveSelection =
         g_state.selected >= 0 && g_state.selected < userMarks().count();
 
+    if (markKeyPressed('L')) {
+        g_state.markListOpen = !g_state.markListOpen;
+        if (g_state.markListOpen) {
+            g_state.markListScroll = 0;
+            SN2MM_INFO("marks: list opened (%d marks)", userMarks().count());
+        } else {
+            g_state.markListClearUntil = 0;
+            SN2MM_INFO("marks: list closed");
+        }
+        return true;
+    }
     if (markKeyPressed(VK_ESCAPE)) {
         // Escape only ever drops the selection. It deliberately does not close the
         // map: M is the key that opened it, and a second binding for the same
         // action makes "which one did I press" a guess. This is also why it is
         // swallowed here - the game binds Escape to its own pause menu, and a
         // keypress spent clearing a mark should not also open that.
-        if (haveSelection) {
+        if (haveSelection || g_state.markListOpen) {
             g_state.selected = -1;
+            g_state.markListOpen = false;
+            g_state.markListClearUntil = 0;
             SN2MM_INFO("marks: selection cleared");
         }
         return true;
