@@ -39,6 +39,7 @@
 #include "ui/gamewindow.h"
 #include "ui/minimap.h"
 #include "ui/mousehook.h"
+#include "ui/perfpanel.h"
 #include "ui/settings.h"
 #include "ui/trail.h"
 #include "ui/usermarks.h"
@@ -268,6 +269,13 @@ void drawCallback(void* drawList, void* io, void* user) {
 
     g_painter.beginFrame(drawList);
 
+    // Timed from here to the end of the callback: the readout claims to be this
+    // plugin's own draw time, so it should not include the loader's work.
+    LARGE_INTEGER perfFreq{};
+    LARGE_INTEGER perfStart{};
+    QueryPerformanceFrequency(&perfFreq);
+    QueryPerformanceCounter(&perfStart);
+
     // Snapshot once per frame: the scan buffer can flip underneath us between
     // reading the pointer and reading the count, so both come from the same
     // publication.
@@ -362,6 +370,19 @@ void drawCallback(void* drawList, void* io, void* user) {
         } else {
             mouseHookSetConsumeDisc(false, 0.0f, 0.0f, 0.0f);
         }
+    }
+
+    // The performance overlay is drawn last so its vertex cost is counted in the
+    // frame it measures, and it is the one thing that must stay readable when
+    // everything else is in trouble.
+    {
+        LARGE_INTEGER done{};
+        QueryPerformanceCounter(&done);
+        if (perfFreq.QuadPart > 0) {
+            perfPanelSample(1000.0f * static_cast<float>(done.QuadPart - perfStart.QuadPart) /
+                            static_cast<float>(perfFreq.QuadPart));
+        }
+        perfPanelDraw(g_painter, settings());
     }
 
     const uint64_t n = g_frameCount.fetch_add(1, std::memory_order_relaxed) + 1;

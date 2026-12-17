@@ -96,6 +96,17 @@ struct Config {
     // code so the drawing code has one place to ask "should I draw at all".
     bool visible = true;
 
+    // --- DPI -------------------------------------------------------------
+    // 0 means "follow the game window's DPI": every pixel size above is scaled
+    // by dpi/96, so the overlay keeps the same physical size on a 4K laptop at
+    // 200% as on a 1080p monitor at 100%. A positive value pins the scale by
+    // hand (mouse hit areas follow the same factor, see resolveUiScale).
+    float uiScale = 0.0f;
+
+    // Performance panel (F3). Startup value only - F3 toggles it at runtime,
+    // like visible, so a settings reload does not bring it back or take it away.
+    bool showPerf = false;
+
     // --- scale ----------------------------------------------------------
     // Index into kZoomStopsMetres. The rim of the disc is this many metres from
     // the centre; anything beyond it is clamped to the rim (or dropped, see

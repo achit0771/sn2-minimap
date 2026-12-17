@@ -31,6 +31,7 @@
 #include "ui/basemap.h"
 #include "ui/bearing.h"
 #include "ui/basemapgrid.h"
+#include "ui/gamewindow.h"
 #include "ui/mapprojection.h"
 #include "ui/settings.h"
 #include "ui/usermarks.h"
@@ -154,12 +155,18 @@ struct Panel {
     float y0;
     float x1;
     float y1;
+    // DPI factor for every pixel constant drawn on, or hit-tested against,
+    // this panel. Stored on the panel so the draw path and the click path can
+    // never compute different margins.
+    float scale;
 };
 
 Panel panelFor(const Painter& painter) {
+    const float s = resolveUiScale(settings().uiScale);
+    const float m = kMarginPx * s;
     const float w = painter.width();
     const float h = painter.height();
-    return Panel{kMarginPx, kMarginPx, w - kMarginPx, h - kMarginPx};
+    return Panel{m, m, w - m, h - m, s};
 }
 
 struct MarkListLayout {
@@ -170,21 +177,26 @@ struct MarkListLayout {
     float listTop;
     float listBottom;
     int rowsVisible;
+    float scale;
 };
 
 MarkListLayout markListLayout(const Panel& panel) {
-    const float width = std::min(kMarkListWidthPx, (panel.x1 - panel.x0) * 0.5f);
+    const float s = panel.scale;
+    const float width = std::min(kMarkListWidthPx * s, (panel.x1 - panel.x0) * 0.5f);
     const float x0 = panel.x1 - width;
     const float y0 = panel.y0;
     const float x1 = panel.x1;
-    const float y1 = std::max(y0 + kMarkListHeaderPx + kMarkListFooterPx + kMarkListRowPx,
-                              panel.y1 - kMarkListStatusReservePx);
-    const float listTop = y0 + kMarkListHeaderPx;
-    const float listBottom = y1 - kMarkListFooterPx;
-    int rows = static_cast<int>((listBottom - listTop) / kMarkListRowPx);
+    const float header = kMarkListHeaderPx * s;
+    const float footer = kMarkListFooterPx * s;
+    const float rowPx = kMarkListRowPx * s;
+    const float y1 = std::max(y0 + header + footer + rowPx,
+                              panel.y1 - kMarkListStatusReservePx * s);
+    const float listTop = y0 + header;
+    const float listBottom = y1 - footer;
+    int rows = static_cast<int>((listBottom - listTop) / rowPx);
     if (rows < 0) rows = 0;
     if (rows > kMarkListMaxRows) rows = kMarkListMaxRows;
-    return MarkListLayout{x0, y0, x1, y1, listTop, listBottom, rows};
+    return MarkListLayout{x0, y0, x1, y1, listTop, listBottom, rows, s};
 }
 
 bool markListContains(const MarkListLayout& layout, float x, float y) {
@@ -194,7 +206,7 @@ bool markListContains(const MarkListLayout& layout, float x, float y) {
 // Row i's top edge on screen, or a huge value when it is scrolled out. The one
 // place the list's geometry is written down, so draw and hit-test cannot drift.
 float markListRowTop(const MarkListLayout& layout, int row, int scroll) {
-    return layout.listTop + static_cast<float>(row - scroll) * kMarkListRowPx;
+    return layout.listTop + static_cast<float>(row - scroll) * kMarkListRowPx * layout.scale;
 }
 
 // Clamps scroll so the last page is always full where possible, and never
@@ -223,8 +235,9 @@ void resolveCentre(const PlayerState& player, double* outX, double* outY) {
 // one drawn is the classic hit-test drift, and it is invisible until someone
 // clicks near the edge.
 Panel panelFromState() {
-    return Panel{kMarginPx, kMarginPx, g_state.panelWidth - kMarginPx,
-                 g_state.panelHeight - kMarginPx};
+    const float s = resolveUiScale(settings().uiScale);
+    const float m = kMarginPx * s;
+    return Panel{m, m, g_state.panelWidth - m, g_state.panelHeight - m, s};
 }
 
 void clampToMap() {
@@ -531,7 +544,7 @@ void drawTrail(Painter& p, const Panel& panel, const PlayerState& player, const 
                               static_cast<double>(panel.x0), static_cast<double>(panel.y0),
                               static_cast<double>(panel.x1), static_cast<double>(panel.y1), &x0,
                               &y0, &x1, &y1)) {
-            p.line(x0, y0, x1, y1, cfg.colTrail, 2.0f);
+            p.line(x0, y0, x1, y1, cfg.colTrail, 2.0f * panel.scale);
         }
         previous = current;
     }
@@ -548,7 +561,8 @@ void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centr
     }
 
     const bool label = metresPerPixel <= kLabelMetresPerPixel;
-    const float size = p.baseTextSize() * kMapLabelScale;
+    const float s = panel.scale;
+    const float size = p.baseTextSize() * kMapLabelScale * s;
     int drawn = 0;
 
     // Every label costs roughly 600 vertices at 13 px (CJK text path rasterises
@@ -559,7 +573,8 @@ void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centr
     // The frame after the big map still draws the game's HUD and the loader -
     // measured 14k-15.7k vertices - so that headroom is reserved and never
     // handed to labels: without it the frame overflows 65535 and tears.
-    const int labelVertexCost = static_cast<int>(700.0f * kMapLabelScale * kMapLabelScale);
+    const float scaledLabel = kMapLabelScale * s;
+    const int labelVertexCost = static_cast<int>(700.0f * scaledLabel * scaledLabel);
     int labelBudget = cfg.bigMapMaxLabels;
     const int headroom = p.vertexHeadroom() - kHudVertexReserve;
     if (headroom > 0) {
@@ -586,11 +601,11 @@ void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centr
         // the panel's budget spent on an outline nobody can resolve at 3 px, and
         // it is what pushed the frame past ImGui's 16-bit index limit. The
         // colour alone separates a point from the basemap.
-        p.circleFilled(sx, sy, 3.0f, colour);
+        p.circleFilled(sx, sy, 3.0f * s, colour);
 
         if (label && drawn < labelBudget &&
             p.vertexHeadroom() - kHudVertexReserve >= p.textCjkVertexEstimate(point.name.c_str(), size)) {
-            p.textCjk(sx + 5.0f, sy - size * 0.5f, 0xFFE8E8E8u, point.name.c_str(), size);
+            p.textCjk(sx + 5.0f * s, sy - size * 0.5f, 0xFFE8E8E8u, point.name.c_str(), size);
             ++drawn;
         }
     }
@@ -612,7 +627,9 @@ void drawUserMarks(Painter& p, const Panel& panel, double centreX, double centre
     }
 
     const bool label = metresPerPixel <= kLabelMetresPerPixel;
-    const float size = p.baseTextSize() * kMapLabelScale;
+    const float s = panel.scale;
+    const float size = p.baseTextSize() * kMapLabelScale * s;
+    const float dotR = kUserMarkDotPx * s;
 
     for (int i = 0; i < store.count(); ++i) {
         const UserMark& mark = store.at(i);
@@ -628,11 +645,11 @@ void drawUserMarks(Painter& p, const Panel& panel, double centreX, double centre
         const uint32_t colour = kUserMarkColour[mark.colour < kUserMarkColourCount
                                                    ? mark.colour
                                                    : (kUserMarkColourCount - 1)];
-        p.circleFilled(sx, sy, kUserMarkDotPx, colour);
-        p.circle(sx, sy, kUserMarkDotPx, 0xFF101010u, 1.5f);
+        p.circleFilled(sx, sy, dotR, colour);
+        p.circle(sx, sy, dotR, 0xFF101010u, 1.5f * s);
 
         if (i == g_state.selected) {
-            p.circle(sx, sy, kUserMarkDotPx + 4.0f, 0xFFFFFFFFu, 2.0f);
+            p.circle(sx, sy, dotR + 4.0f * s, 0xFFFFFFFFu, 2.0f * s);
         }
 
         if (label &&
@@ -643,7 +660,7 @@ void drawUserMarks(Painter& p, const Panel& panel, double centreX, double centre
             const char* name = kUserMarkLabel[mark.label < kUserMarkLabelCount
                                                   ? mark.label
                                                   : (kUserMarkLabelCount - 1)];
-            p.textCjk(sx + kUserMarkDotPx + 3.0f, sy - size * 0.5f, colour, name, size);
+            p.textCjk(sx + dotR + 3.0f * s, sy - size * 0.5f, colour, name, size);
         }
     }
 }
@@ -657,13 +674,14 @@ void drawPlayer(Painter& p, const Panel& panel, const PlayerState& player, doubl
     float sy = 0.0f;
     worldToScreenImpl(player.location.X, player.location.Y, centreX, centreY, metresPerPixel, panel,
                       &sx, &sy);
+    const float s = panel.scale;
     if (sx < panel.x0 || sx > panel.x1 || sy < panel.y0 || sy > panel.y1) {
         // Off-panel: pin the arrow to the edge with a hollow ring so the player
         // can still see which way they are, which is the one thing a panned map
         // otherwise loses.
-        sx = std::clamp(sx, panel.x0 + 8.0f, panel.x1 - 8.0f);
-        sy = std::clamp(sy, panel.y0 + 8.0f, panel.y1 - 8.0f);
-        p.circle(sx, sy, 6.0f, cfg.colPlayer, 2.0f);
+        sx = std::clamp(sx, panel.x0 + 8.0f * s, panel.x1 - 8.0f * s);
+        sy = std::clamp(sy, panel.y0 + 8.0f * s, panel.y1 - 8.0f * s);
+        p.circle(sx, sy, 6.0f * s, cfg.colPlayer, 2.0f * s);
         return;
     }
     // Same arrow as the disc, in map orientation: the heading is a world angle and
@@ -675,14 +693,14 @@ void drawPlayer(Painter& p, const Panel& panel, const PlayerState& player, doubl
     // south after the projection was fixed, because its "- sin" was the same
     // assumption as the old "- (yCm - centreY)".
     const double h = player.heading;
-    const float tipX = static_cast<float>(sx + std::cos(h) * 10.0);
-    const float tipY = static_cast<float>(sy + std::sin(h) * 10.0);
-    const float leftX = static_cast<float>(sx + std::cos(h + 2.5) * 7.0);
-    const float leftY = static_cast<float>(sy + std::sin(h + 2.5) * 7.0);
-    const float rightX = static_cast<float>(sx + std::cos(h - 2.5) * 7.0);
-    const float rightY = static_cast<float>(sy + std::sin(h - 2.5) * 7.0);
+    const float tipX = static_cast<float>(sx + std::cos(h) * 10.0 * s);
+    const float tipY = static_cast<float>(sy + std::sin(h) * 10.0 * s);
+    const float leftX = static_cast<float>(sx + std::cos(h + 2.5) * 7.0 * s);
+    const float leftY = static_cast<float>(sy + std::sin(h + 2.5) * 7.0 * s);
+    const float rightX = static_cast<float>(sx + std::cos(h - 2.5) * 7.0 * s);
+    const float rightY = static_cast<float>(sy + std::sin(h - 2.5) * 7.0 * s);
     p.triangleFilled(tipX, tipY, leftX, leftY, rightX, rightY, cfg.colPlayer);
-    p.circle(sx, sy, 2.0f, 0xFF000000u);
+    p.circle(sx, sy, 2.0f * s, 0xFF000000u);
 }
 
 // Bearing and distance to the thing the player is heading for: the selected
@@ -718,13 +736,14 @@ void drawBearing(Painter& p, const Panel& panel, const PlayerState& player,
                                        player.location.Y, &filter);
     }
 
-    const float size = p.baseTextSize() * 1.2f;
+    const float s = panel.scale;
+    const float size = p.baseTextSize() * 1.2f * s;
     char line[160];
     if (!readout.valid) {
         // Worth saying rather than leaving the line blank: an empty line reads as
         // "the feature is broken", and the honest state is "nothing is scanned".
         std::snprintf(line, sizeof(line), "附近没有信标、载具或基地");
-        p.textCjk(panel.x0 + 12.0f, panel.y0 + 10.0f, cfg.colMarkerText, line, size);
+        p.textCjk(panel.x0 + 12.0f * s, panel.y0 + 10.0f * s, cfg.colMarkerText, line, size);
         return;
     }
 
@@ -739,19 +758,20 @@ void drawBearing(Painter& p, const Panel& panel, const PlayerState& player,
         std::snprintf(line, sizeof(line), "%s   %03d %s   %.0f 米", markerKindName(readout.kind),
                       bearing, compassPoint(readout.bearingDeg), readout.distanceMetres);
     }
-    p.textCjk(panel.x0 + 12.0f, panel.y0 + 10.0f, cfg.colText, line, size);
+    p.textCjk(panel.x0 + 12.0f * s, panel.y0 + 10.0f * s, cfg.colText, line, size);
 }
 
 void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, double centreX,
                 double centreY, double metresPerPixel, const Config& cfg) {
-    const float size = p.baseTextSize() * 1.1f;
+    const float s = panel.scale;
+    const float size = p.baseTextSize() * 1.1f * s;
     const UserMarkStore& store = userMarks();
     const bool haveSelection = g_state.selected >= 0 && g_state.selected < store.count();
 
     // Two lines when a mark is selected, one otherwise: the view keys are always
     // worth showing, the editing keys only while there is something to edit.
-    const float lineHeight = size + 4.0f;
-    const float strip = haveSelection ? (lineHeight * 2.0f + 12.0f) : (lineHeight + 12.0f);
+    const float lineHeight = size + 4.0f * s;
+    const float strip = haveSelection ? (lineHeight * 2.0f + 12.0f * s) : (lineHeight + 12.0f * s);
 
     // A strip along the bottom inside the frame, so it never covers the map's
     // own content at the top where the interesting coast usually is.
@@ -763,7 +783,7 @@ void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, doubl
                   "M  关闭     滚轮  缩放     拖拽  平移     C  回到我    点击  插标记"
                   "     L  标记列表     横向 %.0f 米",
                   spanM);
-    p.textCjk(panel.x0 + 12.0f, panel.y1 - strip + 6.0f, cfg.colText, line, size);
+    p.textCjk(panel.x0 + 12.0f * s, panel.y1 - strip + 6.0f * s, cfg.colText, line, size);
 
     if (player.valid) {
         // The save name is on this line because it is the one fact about the marks
@@ -774,7 +794,7 @@ void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, doubl
                       centreY / 100.0, g_state.followPlayer ? "跟随" : "手动",
                       store.saveId());
         const float w = p.textCjkWidth(where, size);
-        p.textCjk(panel.x1 - 12.0f - w, panel.y1 - strip + 6.0f, cfg.colText, where, size);
+        p.textCjk(panel.x1 - 12.0f * s - w, panel.y1 - strip + 6.0f * s, cfg.colText, where, size);
     }
 
     if (haveSelection) {
@@ -789,7 +809,8 @@ void drawStatus(Painter& p, const Panel& panel, const PlayerState& player, doubl
                       "#%d  %s  %s     R  改名     F  换色     Delete  删除     Esc  完成"
                       "     共 %d 个标记",
                       g_state.selected, kUserMarkLabel[labelIndex], hex, store.count());
-        p.textCjk(panel.x0 + 12.0f, panel.y1 - strip + lineHeight + 6.0f, cfg.colText, edit, size);
+        p.textCjk(panel.x0 + 12.0f * s, panel.y1 - strip + lineHeight + 6.0f * s, cfg.colText, edit,
+                  size);
     }
 }
 
@@ -803,15 +824,16 @@ void drawMarkList(Painter& p, const Panel& panel, const Config& cfg) {
     const MarkListLayout layout = markListLayout(panel);
     clampMarkListScroll(layout);
     const UserMarkStore& store = userMarks();
-    const float size = p.baseTextSize() * kMarkListFontScale;
-    const float small = p.baseTextSize() * kMarkListFontScale;
+    const float s = panel.scale;
+    const float size = p.baseTextSize() * kMarkListFontScale * s;
+    const float small = p.baseTextSize() * kMarkListFontScale * s;
 
     p.rectFilled(layout.x0, layout.y0, layout.x1, layout.y1, 0xF0101418u);
-    p.rect(layout.x0, layout.y0, layout.x1, layout.y1, cfg.colBorder, 2.0f);
+    p.rect(layout.x0, layout.y0, layout.x1, layout.y1, cfg.colBorder, 2.0f * s);
 
     char head[96];
     std::snprintf(head, sizeof(head), "坐标点管理  共 %d 个", store.count());
-    p.textCjk(layout.x0 + 10.0f, layout.y0 + 9.0f, cfg.colText, head, size);
+    p.textCjk(layout.x0 + 10.0f * s, layout.y0 + 9.0f * s, cfg.colText, head, size);
 
     // Rows. Out-of-view rows are skipped rather than clipped: the list can hold
     // 200 marks and drawing them all would spend the frame's vertex budget.
@@ -821,7 +843,7 @@ void drawMarkList(Painter& p, const Panel& panel, const Config& cfg) {
             break;
         }
         const float top = markListRowTop(layout, index, g_state.markListScroll);
-        const float bottom = top + kMarkListRowPx;
+        const float bottom = top + kMarkListRowPx * s;
         const UserMark& mark = store.at(index);
         const uint32_t colour = kUserMarkColour[mark.colour < kUserMarkColourCount
                                                    ? mark.colour
@@ -830,33 +852,33 @@ void drawMarkList(Painter& p, const Panel& panel, const Config& cfg) {
             mark.label < kUserMarkLabelCount ? mark.label : (kUserMarkLabelCount - 1);
 
         if (index == g_state.selected) {
-            p.rectFilled(layout.x0 + 2.0f, top, layout.x1 - 2.0f, bottom, 0xFF2A3A44u);
+            p.rectFilled(layout.x0 + 2.0f * s, top, layout.x1 - 2.0f * s, bottom, 0xFF2A3A44u);
         }
-        const float cy = top + kMarkListRowPx * 0.5f;
-        p.circleFilled(layout.x0 + 20.0f, cy, 8.0f, colour);
-        p.circle(layout.x0 + 20.0f, cy, 8.0f, 0xFF101010u, 1.5f);
+        const float cy = top + kMarkListRowPx * s * 0.5f;
+        p.circleFilled(layout.x0 + 20.0f * s, cy, 8.0f * s, colour);
+        p.circle(layout.x0 + 20.0f * s, cy, 8.0f * s, 0xFF101010u, 1.5f * s);
 
         char rowLine[160];
         std::snprintf(rowLine, sizeof(rowLine), "#%d %s  %.0f, %.0f", index,
                       kUserMarkLabel[labelIndex], mark.xCm / 100.0, mark.yCm / 100.0);
-        p.textCjk(layout.x0 + 34.0f, top + 8.0f, cfg.colText, rowLine, small);
+        p.textCjk(layout.x0 + 34.0f * s, top + 8.0f * s, cfg.colText, rowLine, small);
 
         // The delete button is a fixed slot at the right edge of the row.
-        const float bx0 = layout.x1 - kMarkListDeleteW - 8.0f;
-        const float bx1 = layout.x1 - 8.0f;
-        p.rectFilled(bx0, top + 3.0f, bx1, bottom - 3.0f, 0xFF3A1A1Au);
-        p.rect(bx0, top + 3.0f, bx1, bottom - 3.0f, 0xFF905050u, 1.0f);
+        const float bx0 = layout.x1 - (kMarkListDeleteW + 8.0f) * s;
+        const float bx1 = layout.x1 - 8.0f * s;
+        p.rectFilled(bx0, top + 3.0f * s, bx1, bottom - 3.0f * s, 0xFF3A1A1Au);
+        p.rect(bx0, top + 3.0f * s, bx1, bottom - 3.0f * s, 0xFF905050u, 1.0f);
         const float delW = p.textCjkWidth("删除", small);
-        p.textCjk(bx0 + (kMarkListDeleteW - delW) * 0.5f, top + 8.0f, 0xFFE0A0A0u, "删除",
+        p.textCjk(bx0 + (kMarkListDeleteW * s - delW) * 0.5f, top + 8.0f * s, 0xFFE0A0A0u, "删除",
                   small);
     }
 
     // The manage-marks column's footer button (clear all). Its geometry is fixed
     // so the click path can hit-test it without asking for a text measurement.
-    const float clearX0 = layout.x0 + 8.0f;
-    const float clearX1 = clearX0 + kMarkListClearW;
-    const float clearY0 = layout.y1 - kMarkListFooterPx + 3.0f;
-    const float clearY1 = layout.y1 - 6.0f;
+    const float clearX0 = layout.x0 + 8.0f * s;
+    const float clearX1 = clearX0 + kMarkListClearW * s;
+    const float clearY0 = layout.y1 - kMarkListFooterPx * s + 3.0f * s;
+    const float clearY1 = layout.y1 - 6.0f * s;
     const bool armed = g_state.markListClearUntil != 0 &&
                        GetTickCount64() < g_state.markListClearUntil;
     const uint32_t clearFill = armed ? 0xFF6A2020u : 0xFF2A2020u;
@@ -870,7 +892,7 @@ void drawMarkList(Painter& p, const Panel& panel, const Config& cfg) {
         clearLabel = clearText;
     }
     const float clearW = p.textCjkWidth(clearLabel, small);
-    p.textCjk(clearX0 + (kMarkListClearW - clearW) * 0.5f, clearY0 + 7.0f,
+    p.textCjk(clearX0 + (kMarkListClearW * s - clearW) * 0.5f, clearY0 + 7.0f * s,
               armed ? 0xFFFFD0D0u : 0xFFE0C0C0u, clearLabel, small);
 
     if (store.count() > layout.rowsVisible) {
@@ -880,7 +902,7 @@ void drawMarkList(Painter& p, const Panel& panel, const Config& cfg) {
                       std::min(store.count(), g_state.markListScroll + layout.rowsVisible),
                       store.count());
         const float w = p.textCjkWidth(page, small);
-        p.textCjk(layout.x1 - 10.0f - w, clearY0 + 7.0f, cfg.colText, page, small);
+        p.textCjk(layout.x1 - 10.0f * s - w, clearY0 + 7.0f * s, cfg.colText, page, small);
     }
 }
 
@@ -897,13 +919,14 @@ bool markListClick(const Panel& panel, float x, float y) {
     }
     clampMarkListScroll(layout);
     const unsigned long long now = GetTickCount64();
+    const float s = layout.scale;
 
     // The clear-all button: first click arms, a second click within the window
     // clears. A single click must not erase 200 marks by accident.
-    const float clearX0 = layout.x0 + 8.0f;
-    const float clearX1 = clearX0 + kMarkListClearW;
-    const float clearY0 = layout.y1 - kMarkListFooterPx + 3.0f;
-    const float clearY1 = layout.y1 - 6.0f;
+    const float clearX0 = layout.x0 + 8.0f * s;
+    const float clearX1 = clearX0 + kMarkListClearW * s;
+    const float clearY0 = layout.y1 - kMarkListFooterPx * s + 3.0f * s;
+    const float clearY1 = layout.y1 - 6.0f * s;
     if (x >= clearX0 && x <= clearX1 && y >= clearY0 && y <= clearY1) {
         if (g_state.markListClearUntil != 0 && now < g_state.markListClearUntil) {
             const int removed = userMarks().clear();
@@ -923,15 +946,15 @@ bool markListClick(const Panel& panel, float x, float y) {
     if (y < layout.listTop || y > layout.listBottom) {
         return true;  // header, footer margin: swallow, nothing to do
     }
-    const int row = static_cast<int>((y - layout.listTop) / kMarkListRowPx);
+    const int row = static_cast<int>((y - layout.listTop) / (kMarkListRowPx * s));
     const int index = g_state.markListScroll + row;
     if (row < 0 || row >= layout.rowsVisible || index >= userMarks().count()) {
         return true;
     }
     const float top = markListRowTop(layout, index, g_state.markListScroll);
-    const float bx0 = layout.x1 - kMarkListDeleteW - 8.0f;
-    const float bx1 = layout.x1 - 8.0f;
-    if (x >= bx0 && x <= bx1 && y >= top && y <= top + kMarkListRowPx) {
+    const float bx0 = layout.x1 - (kMarkListDeleteW + 8.0f) * s;
+    const float bx1 = layout.x1 - 8.0f * s;
+    if (x >= bx0 && x <= bx1 && y >= top && y <= top + kMarkListRowPx * s) {
         userMarks().remove(index);
         if (g_state.selected == index) {
             g_state.selected = -1;
@@ -1004,6 +1027,9 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
     if (!g_state.open) {
         return;
     }
+    // Scale this frame comes from: only the pixel constants (drag slop) below
+    // need it, but it must be the same one the panel was drawn with.
+    const float uiScale = resolveUiScale(settings().uiScale);
     if (g_state.markListOpen && pointer.valid) {
         // A wheel over the list scrolls it and must not zoom the map underneath,
         // so this is checked before the map's own wheel handling.
@@ -1074,8 +1100,8 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
         // centre toward -Y to make the map follow the cursor.
         g_state.centreY =
             g_state.dragStartCentreY - (static_cast<double>(pointer.y) - g_state.dragStartY) * cmPerPx;
-        if (std::fabs(pointer.x - g_state.dragStartX) > kClickSlopPx ||
-            std::fabs(pointer.y - g_state.dragStartY) > kClickSlopPx) {
+        if (std::fabs(pointer.x - g_state.dragStartX) > kClickSlopPx * uiScale ||
+            std::fabs(pointer.y - g_state.dragStartY) > kClickSlopPx * uiScale) {
             // Only a drag that actually moved stops the follow. A click that
             // jitters by a pixel is still a click.
             g_state.followPlayer = false;
@@ -1089,7 +1115,7 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
             // stop following - so one gesture cannot be read as both.
             const float movedX = std::fabs(pointer.x - g_state.pressX);
             const float movedY = std::fabs(pointer.y - g_state.pressY);
-            if (movedX <= kClickSlopPx && movedY <= kClickSlopPx) {
+            if (movedX <= kClickSlopPx * uiScale && movedY <= kClickSlopPx * uiScale) {
                 g_state.clickPending = true;
                 g_state.clickX = pointer.x;
                 g_state.clickY = pointer.y;
@@ -1150,7 +1176,7 @@ void bigMapDraw(Painter& painter, const PlayerState& player, const MarkerSnapsho
     drawPlayer(painter, panel, player, centreX, centreY, g_state.metresPerPixel, cfg);
     const int vtxMarks = traceStages ? painter.drawListStats().vertices : 0;
 
-    painter.rect(panel.x0, panel.y0, panel.x1, panel.y1, cfg.colBorder, 2.0f);
+    painter.rect(panel.x0, panel.y0, panel.x1, panel.y1, cfg.colBorder, 2.0f * panel.scale);
     drawStatus(painter, panel, player, centreX, centreY, g_state.metresPerPixel, cfg);
     drawBearing(painter, panel, player, markers, cfg);
     drawMarkList(painter, panel, cfg);
@@ -1264,7 +1290,7 @@ int bigMapClick(Painter& painter, const PlayerState& player, float screenX, floa
 
     const Config& cfg = settings();
     const int picked =
-        pickMark(panel, screenX, screenY, g_state.metresPerPixel, cfg.bigMapMarkHitPx);
+        pickMark(panel, screenX, screenY, g_state.metresPerPixel, cfg.bigMapMarkHitPx * panel.scale);
     if (picked >= 0) {
         g_state.selected = picked;
         SN2MM_INFO("marks: selected #%d", picked);

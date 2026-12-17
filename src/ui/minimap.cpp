@@ -6,6 +6,7 @@
 #include "game/markers.h"
 #include "render/terrain_draw.h"
 #include "ui/config.h"
+#include "ui/gamewindow.h"
 #include "ui/geom.h"
 
 namespace sn2mm {
@@ -17,6 +18,10 @@ struct Layout {
     float cx;
     float cy;
     float radius;
+    // DPI factor every pixel constant in this file is multiplied by, so the
+    // drawing and the mouse hit tests read the same layoutFor() and can never
+    // disagree about where the disc is.
+    float scale;
 };
 
 // Upper bound on the readout's line count (depth, heading, coordinates). Used to
@@ -27,8 +32,14 @@ constexpr int kMaxReadoutLines = 4;
 // fraction of the screen: the disc is sized in pixels, so a 1440p display gets
 // the same disc as a 1080p one, and a HUD element belongs in a corner.
 Layout layoutFor(const Painter& painter, const Config& cfg) {
-    const float r = cfg.size * 0.5f;
-    const float y = r + cfg.margin;
+    // Every pixel measure in this file is multiplied by one factor, computed in
+    // one place. The same function answers the draw path and the mouse hit test
+    // (minimapScreenToWorld / minimapDiscGeometry), so a DPI change cannot move
+    // the drawn disc away from the region that swallows clicks.
+    const float s = resolveUiScale(cfg.uiScale);
+    const float r = cfg.size * 0.5f * s;
+    const float margin = cfg.margin * s;
+    const float y = r + margin;
     // Anchored to a corner rather than to a fraction of the screen: the disc is
     // sized in pixels, so a 1440p display gets the same disc as a 1080p one and
     // the corner is where a HUD element belongs.
@@ -37,15 +48,15 @@ Layout layoutFor(const Painter& painter, const Config& cfg) {
     // along the bottom (hotbar bottom-centre, status bottom-right) and the
     // objectives panel lives top-left, so top-right is the clear region.
     if (!cfg.anchorRight) {
-        return Layout{r + cfg.margin, y, r};
+        return Layout{r + margin, y, r, s};
     }
     // Without a client size yet (first frame) fall back to the left corner for
     // one frame rather than drawing off-screen at a negative x.
     const float width = painter.width();
-    if (width < cfg.size + cfg.margin * 2.0f) {
-        return Layout{r + cfg.margin, y, r};
+    if (width < cfg.size * s + margin * 2.0f) {
+        return Layout{r + margin, y, r, s};
     }
-    return Layout{width - r - cfg.margin, y, r};
+    return Layout{width - r - margin, y, r, s};
 }
 
 void drawBackdrop(Painter& p, const Layout& l, const Config& cfg) {
@@ -66,7 +77,7 @@ void drawBackdrop(Painter& p, const Layout& l, const Config& cfg) {
                              (static_cast<ImU32>(alpha) << 24);
 
     p.circleFilled(l.cx, l.cy, l.radius, background);
-    p.circle(l.cx, l.cy, l.radius, cfg.colBorder, 2.0f);
+    p.circle(l.cx, l.cy, l.radius, cfg.colBorder, 2.0f * l.scale);
 }
 
 void drawRangeRings(Painter& p, const Layout& l, const Config& cfg) {
@@ -75,8 +86,8 @@ void drawRangeRings(Painter& p, const Layout& l, const Config& cfg) {
     }
     // Two rings: one third and two thirds of the way out. Enough to judge
     // distance without turning the disc into a spider web.
-    p.circle(l.cx, l.cy, l.radius * 0.3333f, cfg.colRing, 1.0f);
-    p.circle(l.cx, l.cy, l.radius * 0.6667f, cfg.colRing, 1.0f);
+    p.circle(l.cx, l.cy, l.radius * 0.3333f, cfg.colRing, 1.0f * l.scale);
+    p.circle(l.cx, l.cy, l.radius * 0.6667f, cfg.colRing, 1.0f * l.scale);
 }
 
 void drawGrid(Painter& p, const Layout& l, const Config& cfg) {
@@ -86,8 +97,8 @@ void drawGrid(Painter& p, const Layout& l, const Config& cfg) {
     // Crosshair through the centre, clipped to the disc by drawing only the
     // segments inside the circle.
     const float half = l.radius * 0.7071f;  // radius / sqrt(2)
-    p.line(l.cx - half, l.cy, l.cx + half, l.cy, cfg.colGrid, 1.0f);
-    p.line(l.cx, l.cy - half, l.cx, l.cy + half, cfg.colGrid, 1.0f);
+    p.line(l.cx - half, l.cy, l.cx + half, l.cy, cfg.colGrid, 1.0f * l.scale);
+    p.line(l.cx, l.cy - half, l.cx, l.cy + half, cfg.colGrid, 1.0f * l.scale);
 }
 
 // The radius, as a number, tucked against the bottom of the disc.
@@ -102,7 +113,7 @@ void drawScaleLabel(Painter& p, const Layout& l, const Config& cfg) {
     if (base < 1.0f) {
         return;  // no font yet
     }
-    const float size = base * 1.15f;
+    const float size = base * 1.15f * l.scale;
     char buffer[16];
     std::snprintf(buffer, sizeof(buffer), "%.0f 米", static_cast<double>(cfg.rangeMetres()));
     const float w = p.textCjkWidth(buffer, size);
@@ -117,9 +128,9 @@ void drawScaleLabel(Painter& p, const Layout& l, const Config& cfg) {
 void drawPlayerArrow(Painter& p, const Layout& l, const Config& cfg) {
     // A small triangle at the centre pointing up: the player is always centred
     // and always faces up, so this doubles as the "which way is forward" cue.
-    const float tip = 7.0f;
-    const float back = 5.0f;
-    const float halfWidth = 4.5f;
+    const float tip = 7.0f * l.scale;
+    const float back = 5.0f * l.scale;
+    const float halfWidth = 4.5f * l.scale;
     p.triangleFilled(l.cx, l.cy - tip, l.cx - halfWidth, l.cy + back, l.cx + halfWidth, l.cy + back,
                      cfg.colPlayer);
 }
@@ -143,12 +154,12 @@ void drawNorthMarker(Painter& p, const Layout& l, const PlayerState& player, con
     if (len < 1e-3f) {
         return;
     }
-    ox = ox / len * (l.radius - 2.0f);
-    oy = oy / len * (l.radius - 2.0f);
+    ox = ox / len * (l.radius - 2.0f * l.scale);
+    oy = oy / len * (l.radius - 2.0f * l.scale);
 
     const float x = l.cx + ox;
     const float y = l.cy + oy;
-    p.circleFilled(x, y, 3.5f, cfg.colNorth);
+    p.circleFilled(x, y, 3.5f * l.scale, cfg.colNorth);
     // The letter scales with the disc rather than the font, so it stays legible
     // on a small disc and does not swamp a large one.
     const float letter = l.radius * 0.11f;
@@ -170,8 +181,9 @@ void drawNorthMarker(Painter& p, const Layout& l, const PlayerState& player, con
 // block on screen instead of clipped.
 float readoutCentreX(const Painter& p, const Config& cfg, const Layout& l, float widest) {
     float x = l.cx;
-    const float leftLimit = cfg.margin + widest * 0.5f;
-    const float rightLimit = p.width() - cfg.margin - widest * 0.5f;
+    const float margin = cfg.margin * l.scale;
+    const float leftLimit = margin + widest * 0.5f;
+    const float rightLimit = p.width() - margin - widest * 0.5f;
     if (x > rightLimit) {
         x = rightLimit;
     }
@@ -192,7 +204,10 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
     if (size > cfg.readoutMaxSize) {
         size = cfg.readoutMaxSize;
     }
-    const float lineHeight = size + 4.0f;
+    // The clamps above are configured in pixels at 100% DPI; the factor turns
+    // them into pixels at the window's DPI.
+    size *= l.scale;
+    const float lineHeight = size + 4.0f * l.scale;
 
     // Build the lines first, then draw them: the block's left edge depends on
     // the widest line, which is only known once every enabled line exists.
@@ -245,7 +260,8 @@ void drawReadout(Painter& p, const Layout& l, const PlayerState& player, const C
         // Centred on the block's axis: see readoutCentreX. The widest line sits
         // on it exactly; the shorter ones are symmetric about it.
         const float x = centreX - widths[i] * 0.5f;
-        p.textCjk(x, l.cy + l.radius + cfg.readoutGap + lineHeight * i, cfg.colText, lines[i], size);
+        p.textCjk(x, l.cy + l.radius + cfg.readoutGap * l.scale + lineHeight * i, cfg.colText, lines[i],
+                  size);
     }
 }
 
@@ -335,7 +351,7 @@ void drawTrail(Painter& p, const Layout& l, const PlayerState& player, const Tra
         if (clipSegmentToDisc(static_cast<double>(previous.x), static_cast<double>(previous.y),
                               static_cast<double>(current.x), static_cast<double>(current.y),
                               static_cast<double>(l.radius), &x0, &y0, &x1, &y1)) {
-            p.line(l.cx + x0, l.cy + y0, l.cx + x1, l.cy + y1, cfg.colTrail, 2.0f);
+            p.line(l.cx + x0, l.cy + y0, l.cx + x1, l.cy + y1, cfg.colTrail, 2.0f * l.scale);
         }
         previous = current;
     }
@@ -350,7 +366,7 @@ void drawTrail(Painter& p, const Layout& l, const PlayerState& player, const Tra
                 &ly);
     if (insideDisc(static_cast<double>(lx), static_cast<double>(ly),
                    static_cast<double>(l.radius))) {
-        p.circleFilled(l.cx + lx, l.cy + ly, 2.5f, cfg.colTrail);
+        p.circleFilled(l.cx + lx, l.cy + ly, 2.5f * l.scale, cfg.colTrail);
     }
 }
 
@@ -373,7 +389,7 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
         if (t > 1.0f) {
             t = 1.0f;
         }
-        return cfg.markerDotMax + (cfg.markerDotMin - cfg.markerDotMax) * t;
+        return (cfg.markerDotMax + (cfg.markerDotMin - cfg.markerDotMax) * t) * l.scale;
     };
 
     const auto colourFor = [&](const Marker& m) {
@@ -463,7 +479,7 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
             // The base size is read from the draw list and is 0 before the first
             // NewFrame that knows the font. Guarding it here rather than at the
             // caller keeps the other marker drawing (which needs no text) alive.
-            const float size = base * 1.1f;
+            const float size = base * 1.1f * l.scale;
             char buffer[16];
             std::snprintf(buffer, sizeof(buffer), "%dm",
                           static_cast<int>(m.distanceMetres + 0.5f));
@@ -471,7 +487,7 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
 
             LabelSlot& slot = labels[labelCount++];
             slot.x = x;
-            slot.y = y - radius - size - 1.0f;
+            slot.y = y - radius - size - 1.0f * l.scale;
             slot.radius = radius;
             slot.size = size;
             slot.halfWidth = w * 0.5f;
@@ -505,7 +521,7 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
     // x=2382 and "11m" starting at x=2385 printed as "15m11m", which is not a
     // number at all. Every box therefore carries a gap on each side, so two
     // labels side by side are treated as colliding and one of them moves.
-    constexpr float kLabelGapPx = 5.0f;
+    const float labelGapPx = 5.0f * l.scale;
     float placedTop[kMaxLabels];
     float placedBottom[kMaxLabels];
     float placedLeft[kMaxLabels];
@@ -520,7 +536,7 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
     // 13m" above the disc's centre, which reads as noise and buries the value
     // that matters. One label per cluster: the nearest, since the list is
     // already sorted nearest-first.
-    constexpr float kClusterPixels = 14.0f;
+    const float clusterPixels = 14.0f * l.scale;
 
     for (int i = 0; i < labelCount; ++i) {
         LabelSlot& slot = labels[i];
@@ -529,7 +545,7 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
         for (int q = 0; q < placedCount; ++q) {
             const float ddx = slot.x - placedAnchorX[q];
             const float ddy = slot.y - placedAnchorY[q];
-            if (ddx * ddx + ddy * ddy < kClusterPixels * kClusterPixels) {
+            if (ddx * ddx + ddy * ddy < clusterPixels * clusterPixels) {
                 duplicated = true;
                 break;
             }
@@ -547,17 +563,17 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
                 // Vertical overlap plus horizontal overlap means the two boxes
                 // would print over each other. Both tests are inflated by the
                 // gap, so labels that would touch are also pushed apart.
-                const bool vOverlap = top < placedBottom[q] + kLabelGapPx &&
-                                      top + slot.size > placedTop[q] - kLabelGapPx;
-                const bool hOverlap = slot.x - slot.halfWidth < placedRight[q] + kLabelGapPx &&
-                                      slot.x + slot.halfWidth > placedLeft[q] - kLabelGapPx;
+                const bool vOverlap = top < placedBottom[q] + labelGapPx &&
+                                      top + slot.size > placedTop[q] - labelGapPx;
+                const bool hOverlap = slot.x - slot.halfWidth < placedRight[q] + labelGapPx &&
+                                      slot.x + slot.halfWidth > placedLeft[q] - labelGapPx;
                 if (vOverlap && hOverlap) {
                     collides = true;
                     break;
                 }
             }
             if (collides) {
-                top -= slot.size + 2.0f;
+                top -= slot.size + 2.0f * l.scale;
                 ++nudges;
             }
         }
@@ -593,7 +609,7 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
         const double dx = (m.location.X - snap.origin.X) / 100.0;
         const double dy = (m.location.Y - snap.origin.Y) / 100.0;
         const MarkerPlacement place = placeMarker(dx, dy, heading, l.radius, rangeMetres, true);
-        p.circle(l.cx + place.x, l.cy + place.y, radiusFor(m), colourFor(m), 1.5f);
+        p.circle(l.cx + place.x, l.cy + place.y, radiusFor(m), colourFor(m), 1.5f * l.scale);
     }
 }
 
@@ -622,7 +638,7 @@ void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapsh
     if (!player.valid) {
         // Keep the frame visible but obviously inert, so a missing world is
         // diagnosable at a glance instead of looking like a broken mod.
-        const float size = painter.baseTextSize() * 1.2f;
+        const float size = painter.baseTextSize() * 1.2f * l.scale;
         const float w = painter.textCjkWidth("无世界", size);
         painter.textCjk(l.cx - w * 0.5f, l.cy - size * 0.5f, cfg.colText, "无世界", size);
         return;

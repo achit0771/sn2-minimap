@@ -96,4 +96,68 @@ bool gameClientSize(float* outW, float* outH) {
     return true;
 }
 
+namespace {
+
+// GetDpiForWindow/GetDpiForSystem are Windows 10 1607+; the mod still loads on
+// older systems, so they are looked up at runtime rather than linked directly.
+UINT windowDpi(HWND hwnd) {
+    if (hwnd != nullptr) {
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        if (user32 != nullptr) {
+            using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+            auto fn = reinterpret_cast<GetDpiForWindowFn>(
+                reinterpret_cast<void*>(GetProcAddress(user32, "GetDpiForWindow")));
+            if (fn != nullptr) {
+                const UINT dpi = fn(hwnd);
+                if (dpi >= 96) {
+                    return dpi;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+UINT systemDpi() {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32 != nullptr) {
+        using GetDpiForSystemFn = UINT(WINAPI*)();
+        auto fn = reinterpret_cast<GetDpiForSystemFn>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "GetDpiForSystem")));
+        if (fn != nullptr) {
+            const UINT dpi = fn();
+            if (dpi >= 96) {
+                return dpi;
+            }
+        }
+    }
+    return 0;
+}
+
+}  // namespace
+
+float gameWindowDpiScale() {
+    UINT dpi = windowDpi(gameWindow());
+    if (dpi == 0) {
+        dpi = systemDpi();
+    }
+    if (dpi < 96) {
+        return 1.0f;
+    }
+    return static_cast<float>(dpi) / 96.0f;
+}
+
+float resolveUiScale(float overrideScale) {
+    if (overrideScale > 0.0f) {
+        if (overrideScale < 0.5f) {
+            return 0.5f;
+        }
+        if (overrideScale > 4.0f) {
+            return 4.0f;
+        }
+        return overrideScale;
+    }
+    return gameWindowDpiScale();
+}
+
 }  // namespace sn2mm

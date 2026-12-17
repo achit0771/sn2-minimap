@@ -37,6 +37,7 @@ add_library(sn2minimap SHARED
     src/render/texture.cpp
     src/ui/bigmap.cpp
     src/ui/minimap.cpp
+    src/ui/perfpanel.cpp
     src/ui/settings.cpp src/ui/usermarks.cpp
     src/ui/trail.cpp
     src/ui/input.cpp

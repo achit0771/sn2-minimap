@@ -25,4 +25,13 @@ void gameWindowForget();
 // Client size in pixels. False when no window can be found.
 bool gameClientSize(float* outW, float* outH);
 
+// DPI scale of the game window (1.0 = 96 dpi). Falls back to the system DPI
+// when the window is gone, and to 1.0 on systems that do not expose the API.
+float gameWindowDpiScale();
+
+// The effective UI scale: `overrideScale` when it is above zero, otherwise
+// the game window's DPI scale. Clamped so a typo in the settings file cannot
+// make the overlay vanish off-screen or swallow the whole display.
+float resolveUiScale(float overrideScale);
+
 }  // namespace sn2mm

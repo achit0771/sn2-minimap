@@ -126,7 +126,7 @@ int nearestZoomStop(float metres) {
 // in both cases the player believes they changed something that did not change.
 const char* const kKnownKeys[] = {
     "size",        "margin",        "opacity",      "visible",      "zoomMetres",
-    "anchorRight", "showGrid",      "showRangeRings", "showNorthMarker", "showCoordinates",
+    "anchorRight", "uiScale",       "showPerf", "showGrid",      "showRangeRings", "showNorthMarker", "showCoordinates",
     "showDepth",   "showHeading",   "showBeacons", "showVehicles", "showBases",    "showTeammates", "markerDotMin",
     "markerDotMax", "markerLabelMetres", "clampMarkersToRim", "readoutScale",
     "readoutMinSize", "readoutMaxSize", "readoutGap", "showTerrain", "terrainOpacity",
@@ -168,7 +168,13 @@ void applyDocument(const JsonObject& obj, Config* cfg, bool isReload) {
     // starting point, not an owner of that toggle.
     if (!isReload) {
         takeBool(obj, "visible", &cfg->visible);
+        // Same startup-only rule as `visible`: F3 toggles the panel at runtime.
+        takeBool(obj, "showPerf", &cfg->showPerf);
     }
+
+    // 0 = follow the game window's DPI. Clamped wide here; resolveUiScale does
+    // the final narrow clamp so a manual value cannot vanish the overlay.
+    takeFloat(obj, "uiScale", 0.0f, 4.0f, &cfg->uiScale);
 
     if (const JsonValue* zoom = obj.find("zoomMetres")) {
         if (zoom->type == JsonType::Number) {
@@ -308,6 +314,10 @@ void writeTemplate(const Config& c) {
     appendFloat(&s, "margin", c.margin);
     s += "  // Anchor to the top-right corner; false puts it top-left.\n";
     appendFlag(&s, "anchorRight", c.anchorRight);
+    s += "  // UI scale: 0 follows the game window's DPI, a positive value pins it.\n";
+    appendFloat(&s, "uiScale", c.uiScale);
+    s += "  // Performance panel (F3) shown on startup; F3 toggles it at runtime.\n";
+    appendFlag(&s, "showPerf", c.showPerf);
     s += "  // Background alpha, 0 (invisible) .. 1 (solid).\n";
     appendFloat(&s, "opacity", c.opacity);
     s += "  // Whether the overlay starts visible. M toggles it at runtime.\n";

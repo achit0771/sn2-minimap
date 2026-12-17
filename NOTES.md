@@ -1305,3 +1305,23 @@ SetCursorPos(x0, y0) → mouse_event(0x0002) → 100 × (SetCursorPos + sleep 0.
 - `src/render/draw.cpp` `Painter::textCjkVertexEstimate()` + `textCjk()` 入口硬守卫，
   headroom 不够就整段丢字，绝不越过 65535（溢出是静默的，只表现为花屏）；
 - 保留 1.7× 字号，同时显示的标签数随预算自动减少。
+
+### v0.4.0 的两项（2026-12-17）
+
+**DPI 适配**
+- `Config::uiScale`（默认 0）：0 = 自动跟随游戏窗口 DPI（`GetDpiForWindow`，取不到回退
+  `GetDpiForSystem`，再取不到按 1.0），正数 = 固定系数；上限 4.0。
+- `ui/gamewindow.cpp` 的 `resolveUiScale(cfg.uiScale)` 是唯一入口，圆盘 (`ui/minimap.cpp`)
+  与大地图 (`ui/bigmap.cpp`) 的所有像素常量都乘它：圆盘尺寸/margin/线宽/字号/读数字号、
+  大地图面板 margin/字号/标记半径/列表行列与按钮/命中半径 `bigMapMarkHitPx`/拖拽判定
+  `kClickSlopPx`，以及 `minimapDiscGeometry`/`bigMapPanelRect` 给鼠标钩子的吞点击区域。
+- 画与命中区域走同一套缩放，两处不会各说各话。
+
+**性能面板（`F3`）**
+- `src/ui/perfpanel.cpp`：`perfPanelSample` 每帧记录绘制回调耗时（QPC，指数平滑）与
+  帧间隔，`perfPanelDraw` 在左下角画三行：draw 耗时 / frame 间隔 / fps、
+  drawlist 的 `vtx idx cmd` 与 `vertexHeadroom()`、当前 `uiScale`（auto/locked）。
+- 顶点余量 < 500 时不画面板，避免面板本身把帧顶过 65535。
+- `showPerf` 配置键设启动默认值，`F3` 运行时切换（仅在游戏前台）。
+- 面板含 ASCII 文本，走游戏原生字体；不进 HUD 预留的 16000 顶点，但画在最后，
+  其顶点会计入当帧统计。

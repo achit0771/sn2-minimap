@@ -126,6 +126,14 @@ void settingsTick(const PointerState& pointer) {
         stepZoom(1);
     }
 
+    // Performance overlay. F3 is not used by the game's map controls, and the
+    // runtime toggle means a player does not need to edit the JSON and reload
+    // just to look at the numbers.
+    if (pressedOnce(VK_F3)) {
+        g_config.showPerf = !g_config.showPerf;
+        SN2MM_INFO("perf panel %s", g_config.showPerf ? "shown" : "hidden");
+    }
+
     // The wheel belongs to the overlay only while it is on screen and the game's
     // own UI is not asking for the mouse. Otherwise scrolling a game menu (or
     // zoom-ing the sub's camera, whatever the game binds the wheel to) would
