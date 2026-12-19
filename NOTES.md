@@ -1401,3 +1401,22 @@ SetCursorPos(x0, y0) → mouse_event(0x0002) → 100 × (SetCursorPos + sleep 0.
   联机他人黑盘仍缺他人视角日志。
 - 临时物（未跟踪）：`tools/_docmedia/`（用户问题 docx 解包图）、`tools/wikimap/_sd/`、
   `_site_simple.webp`、`_tiles/`、`_tiles2/`。
+
+
+## 2026-12-19 当前状态交接（推送到 GitHub 前）
+
+- **已完成并提交**：大地图改为 south-up（`src/ui/mapprojection.h` 双向 Y 取反、
+  `src/ui/bigmap.cpp` 纹理 UV 与拖动/箭头跟随）、零坐标保护（`src/game/game.cpp`）、
+  相关测试与 README/NOTES 记录；远端此前只有到 v0.4.0 的旧线，本地三项新提交已
+  rebase 到 `origin/main` 之上（内容与 rebase 前逐字节一致）。
+- **实机核验**（2026-12-19）：游戏内大地图底图与 `simple.webp` 同向（south-up）；
+  实机检测到的点位簇与当前 south-up 投影中位误差 5.9 px、与上下镜像投影 273.6 px
+  —— 点位与已翻转底图彼此一致，但用户最新要求「点位跟地图一样上下镜像即可」
+  （m07639），具体口径（只镜像 wiki 点位还是含用户标记/玩家）尚待确认，未改代码。
+- **docx 需求**：`地图.docx` 文字「坐标点应放在下图中框选位置」「只需要映射位置即可」，
+  即 wiki 红框区域内的坐标点需映射到游戏大地图对应地形上（对比图见
+  `_mapdoc_images/img0.png` 游戏截图、`img1.png` wiki 截图）。
+- **仍未做**：`showTeammates` 默认仍为 false；联机他人小地图黑盘缺他人视角日志；
+  焦油平原缺块为上游源数据空洞（三源同点位均透明/平涂），无法靠换源补全。
+- **未跟踪临时物（未提交）**：`tools/_docmedia/`、`tools/wikimap/_sd/`、
+  `tools/wikimap/_site_simple.webp`、`tools/wikimap/_tiles/`、`tools/wikimap/_tiles2/`。
