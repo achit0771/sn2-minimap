@@ -180,6 +180,16 @@ void GameReader::refresh() {
     if (locationMissing && getPawnViewLocation_ != nullptr) {
         getPawnViewLocation_(pawn_, &location);
     }
+    // A pawn that is still spawning (or sitting in a menu level) has no root
+    // component, and GetPawnViewLocation can return zero as well. Treating that
+    // as a real position puts the player at 0,0 with valid = true: the disc
+    // then draws an empty map with "深度 -0 米 / X 0 Y 0 Z 0" instead of the
+    // honest "无世界". The origin is never a real world position, so a zero
+    // vector here means there is nothing to draw yet.
+    if (location.X == 0.0 && location.Y == 0.0 && location.Z == 0.0) {
+        snapshot_.valid = false;
+        return;
+    }
 
     // The root component pointer is what GetActorLocation dereferences; logging
     // it once makes a "pawn is not a real actor" failure obvious in the log
@@ -202,6 +212,11 @@ void GameReader::refresh() {
     // comparing these numbers against the game's own coordinate readout at a
     // known landmark, so log them instead of trusting a guess.
     snapshot_.depth = static_cast<float>(-location.Z / 100.0);
+    // -0.0f formats as "-0": assigning literal 0.0f clears the sign bit without
+    // moving any real value (sea level is Z = 0 and must read "深度 0 米").
+    if (snapshot_.depth == 0.0f) {
+        snapshot_.depth = 0.0f;
+    }
     snapshot_.valid = true;
     ++snapshot_.updatedTick;
 

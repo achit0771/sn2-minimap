@@ -1367,3 +1367,37 @@ SetCursorPos(x0, y0) → mouse_event(0x0002) → 100 × (SetCursorPos + sleep 0.
 
 环境：游戏当前在前台时可跑实机探针（但先确认游戏窗口焦点）；Python 不在 PATH，用
 `C:/Users/HP/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe`。
+
+## 2026-12-18 处理结果（四个 bug 的收尾）
+
+- **大地图上下镜像 → 改为 south-up（南在上）**，与 wiki 图展示方向一致。
+  - `src/ui/mapprojection.h` 两个方向 Y 符号取反：`mapWorldToScreen` 用
+    `screenCy - (yCm - centreY) * pxPerCm`，`mapScreenToWorld` 用
+    `centreY - (screenY - screenCy) * cmPerPx`（画和点击共用，不会各说各话）。
+  - `src/ui/bigmap.cpp` 纹理 UV：屏幕裁剪矩形的 Y 上下界先 `min/max` 归一
+    （south-up 下 `kMapMinY` 在屏幕下方），`v = (kMapMaxY - wy) / kMapExtentCm`
+    不再交换；`drawPlayer` 箭头三处 `sin` 取负；拖动 `centreY` 改 `+`。
+  - `src/ui/basemapgrid.h` 的 `basemapScreenToWorld` 走 `mapScreenToWorld` 自动跟随；
+    `tools/test_geom.cpp`、`tools/test_orientation.py` 断言改成「上方 = 南方」。
+  - `README.md` / 源码注释同步写 south-up。
+- **零坐标 bug**：`src/game/game.cpp` `refresh()` 在读取 location 后，全零向量直接
+  `snapshot_.valid = false; return;`（出生中/菜单关卡的 pawn 没有根组件，
+  `GetPawnViewLocation` 也返回 0，会画出空图 + "深度 -0 米"）；`depth == 0.0f` 时赋
+  `0.0f` 去符号位避免 "-0"。
+- **焦油平原缺块 → 上游源数据空洞，不是本模组拼图/坐标 bug**（实测结论）：
+  - 三源（wiki HD 瓦片 `tiles.map.subnauticawiki.com`、subnautica2.gg、wiki sd-tiles
+    `assets/sd-tiles/SN2_EA_Map_Tile_{z}_{x}_{y}.png`）在焦油平原残骸
+    `ea2-tar-flats-wreck-1`（x -264313, y 363817；像素 (2144,4065) / z3 拼图
+    (1531,2904)）处均为透明/空洞；原始 `simple.webp` 在该处是均匀灰蓝平涂
+    RGB(75,103,104)。`_sd_mosaic_z3.png` 与 `simple.webp` 对齐 MAE 16.26、vflip 55.9 /
+    hflip 54.2，证明两者同取向（south-up）；z3 缺 (2..7,7) 瓦片。
+  - 同区域 `sd-tiles` 相对 `simple.webp` 有更细地形纹理（整体覆盖约 43%），若后续
+    想换底图源可评估，但空洞仍在，无法靠换源补全。
+- **验证**：`build/ninja` 无改动可编，`ctest` 12/12 通过；`tools/deploy.py` 已把
+  dll + mod.json + sn2map.bin 部署到
+  `d:\steam\steamapps\common\Subnautica2\Subnautica2\Binaries\Win64\mods\sn2-minimap`。
+  实机截图核对需游戏启动、用户把游戏放前台后跑 `tools/_keyandshot.py`（按 M 开图）。
+- **未做/待用户**：south-up 修改尚未 git commit；`showTeammates` 仍默认 false；
+  联机他人黑盘仍缺他人视角日志。
+- 临时物（未跟踪）：`tools/_docmedia/`（用户问题 docx 解包图）、`tools/wikimap/_sd/`、
+  `_site_simple.webp`、`_tiles/`、`_tiles2/`。

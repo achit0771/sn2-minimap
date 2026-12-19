@@ -10,9 +10,8 @@
 //      enough for a label to mean something;
 //   3. the player, the frame and the status line.
 //
-// Everything is north-up. The disc rotates because it answers "what is around
-// me"; a reference map that rotated would be unreadable, and every map in the
-// genre agrees.
+// Everything is south-up (matching the wiki map as displayed). The disc rotates
+// because it answers "what is around me"; a reference map does not rotate.
 //
 // The player's own marks (ui/usermarks.h) are drawn between the wiki dots and the
 // player: they are the only thing on this map that can be edited, so they sit on
@@ -405,16 +404,21 @@ bool drawBasemapTextured(Painter& p, const Panel& panel, double centreX, double 
     mapWorldToScreen(kMapMaxX, kMapMaxY, centreX, centreY, 1.0 / cmPerPx, screenCx, screenCy, &mx1,
                      &my1);
 
+    // South-up: world Y grows downward on screen, so the screen-Y pair arrives
+    // reversed (minY is the bottom edge). Normalise before clipping.
+    const float myTop = std::min(my0, my1);
+    const float myBottom = std::max(my0, my1);
     const float x0 = std::max(panel.x0, mx0);
-    const float y0 = std::max(panel.y0, my0);
+    const float y0 = std::max(panel.y0, myTop);
     const float x1 = std::min(panel.x1, mx1);
-    const float y1 = std::min(panel.y1, my1);
+    const float y1 = std::min(panel.y1, myBottom);
     if (x1 <= x0 || y1 <= y0) {
         return true;  // the map is off screen entirely: nothing to draw, nothing to fix
     }
 
     // Back to world centimetres for the UVs. Row 0 of the image is the map's
-    // largest Y - north is -Y, so the top of the image is the south edge.
+    // largest Y (south), and the south-up view puts south at the top, so the
+    // v term comes out 0 at y0 and 1 at y1 without a swap.
     double wx0 = 0.0;
     double wy0 = 0.0;
     double wx1 = 0.0;
@@ -685,7 +689,7 @@ void drawPlayer(Painter& p, const Panel& panel, const PlayerState& player, doubl
         return;
     }
     // Same arrow as the disc, in map orientation: the heading is a world angle and
-    // the map is north-up, so the arrow points where the player points.
+    // the map is south-up, so the arrow's world Y is negated for the screen.
     //
     // The arrow is built in world axes and then squashed through the same sign
     // the projection uses, rather than written as screen offsets by hand. That is
@@ -694,11 +698,11 @@ void drawPlayer(Painter& p, const Panel& panel, const PlayerState& player, doubl
     // assumption as the old "- (yCm - centreY)".
     const double h = player.heading;
     const float tipX = static_cast<float>(sx + std::cos(h) * 10.0 * s);
-    const float tipY = static_cast<float>(sy + std::sin(h) * 10.0 * s);
+    const float tipY = static_cast<float>(sy - std::sin(h) * 10.0 * s);
     const float leftX = static_cast<float>(sx + std::cos(h + 2.5) * 7.0 * s);
-    const float leftY = static_cast<float>(sy + std::sin(h + 2.5) * 7.0 * s);
+    const float leftY = static_cast<float>(sy - std::sin(h + 2.5) * 7.0 * s);
     const float rightX = static_cast<float>(sx + std::cos(h - 2.5) * 7.0 * s);
-    const float rightY = static_cast<float>(sy + std::sin(h - 2.5) * 7.0 * s);
+    const float rightY = static_cast<float>(sy - std::sin(h - 2.5) * 7.0 * s);
     p.triangleFilled(tipX, tipY, leftX, leftY, rightX, rightY, cfg.colPlayer);
     p.circle(sx, sy, 2.0f * s, 0xFF000000u);
 }
@@ -1095,11 +1099,11 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
         const double cmPerPx = g_state.metresPerPixel * 100.0;
         g_state.centreX =
             g_state.dragStartCentreX - (static_cast<double>(pointer.x) - g_state.dragStartX) * cmPerPx;
-        // Minus, not plus: screen Y grows with world Y now (north is -Y, see
-        // ui/mapprojection.h), so moving the cursor down has to pull the view
-        // centre toward -Y to make the map follow the cursor.
+        // Plus: screen Y grows as world Y shrinks now (south-up, see
+        // ui/mapprojection.h), so moving the cursor down pulls the view centre
+        // toward +Y to make the map follow the cursor.
         g_state.centreY =
-            g_state.dragStartCentreY - (static_cast<double>(pointer.y) - g_state.dragStartY) * cmPerPx;
+            g_state.dragStartCentreY + (static_cast<double>(pointer.y) - g_state.dragStartY) * cmPerPx;
         if (std::fabs(pointer.x - g_state.dragStartX) > kClickSlopPx * uiScale ||
             std::fabs(pointer.y - g_state.dragStartY) > kClickSlopPx * uiScale) {
             // Only a drag that actually moved stops the follow. A click that

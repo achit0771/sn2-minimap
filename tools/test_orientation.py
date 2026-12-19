@@ -1,9 +1,9 @@
-"""Numeric check that the fullscreen map's screen->world is not mirrored.
+"""Numeric check that the fullscreen map's screen->world is south-up (wiki orientation).
 
 Clicks 120 px ABOVE the panel centre. The map follows the player, so the centre
-is the player; 120 px above must be 120 m *north*, i.e. world Y minus 120. If the
-marker lands at Y + 120 the projection is flipped, which is exactly the bug this
-is here to catch.
+is the player; the map is south-up (matches the wiki map as displayed), so 120 px
+above must be 120 m *south*, i.e. world Y plus 120. If the marker lands at Y - 120
+the projection is flipped, which is exactly the bug this is here to catch.
 
 Reads the marker file rather than the log, because the file holds the world
 coordinate that the click produced - the log only says a mark was added.
@@ -125,11 +125,8 @@ def main():
     cx = ox + cw // 2
     cy = oy + ch // 2
 
-    # Two probes, symmetric about the centre. The scale is whatever the view is
-    # zoomed to (the status line reports it), so the assertion is about the *sign*
-    # and about symmetry - not about metres per pixel. A mirrored projection puts
-    # the "up" probe south and the "down" probe north, which this cannot miss;
-    # a wrong scale still passes, and is not what is being tested.
+    # Two probes, symmetric about the centre. The map is south-up: clicking above
+    # the centre must land SOUTH of the player (+Y), below must land NORTH (-Y).
     up = probe(cx, cy - 120, len(before), "up")
     down = probe(cx, cy + 120, len(before) + 1, "down")
 
@@ -141,11 +138,11 @@ def main():
     print("down probe: dX %+.1f m  dY %+.1f m" % (dx_down, dy_down))
 
     ok = True
-    if not dy_up < 0.0:
-        print("FAIL the up probe landed SOUTH of the player - the map is mirrored")
+    if not dy_up > 0.0:
+        print("FAIL the up probe did not land SOUTH of the player - map is not south-up")
         ok = False
-    if not dy_down > 0.0:
-        print("FAIL the down probe landed NORTH of the player - the map is mirrored")
+    if not dy_down < 0.0:
+        print("FAIL the down probe did not land NORTH of the player - map is not south-up")
         ok = False
     if abs(dy_up + dy_down) > 0.15 * max(abs(dy_up), abs(dy_down), 1.0):
         print("FAIL the two probes are not symmetric: %+.1f vs %+.1f" % (dy_up, dy_down))
@@ -168,7 +165,7 @@ def main():
     if not ok:
         print("FAIL: the projection is wrong")
         return 1
-    print("PASS: screen up is north (scale %.2f m/px)" % (abs(dy_up) / 120.0))
+    print("PASS: screen up is south, south-up (scale %.2f m/px)" % (abs(dy_up) / 120.0))
     return 0
 
 

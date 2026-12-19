@@ -33,7 +33,8 @@ struct BasemapView {
 };
 
 // Screen px -> world cm. East is +X and north is -Y (measured, see
-// ui/mapprojection.h), so with screen Y growing downward the Y term is added.
+// ui/mapprojection.h); the fullscreen map is south-up, so the Y term is
+// subtracted.
 inline void basemapScreenToWorld(const BasemapView& v, double px, double py, double* xCm,
                                  double* yCm) {
     // The anchor is the view's world centre, not the screen centre: getting this
