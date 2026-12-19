@@ -1325,3 +1325,45 @@ SetCursorPos(x0, y0) → mouse_event(0x0002) → 100 × (SetCursorPos + sleep 0.
 - `showPerf` 配置键设启动默认值，`F3` 运行时切换（仅在游戏前台）。
 - 面板含 ASCII 文本，走游戏原生字体；不进 HUD 预留的 16000 顶点，但画在最后，
   其顶点会计入当帧统计。
+
+## 2026-12-17 收尾：四个 bug 的进度（下次开工从这里接）
+
+用户在 v0.4.0 后报的四个问题，目前只做了调查、**没有改代码**（HEAD `4d98cf0`，工作区干净）。
+
+1. **大地图上下镜像（南在上）** —— 有实机证据。
+   - 用户截图（游戏内大地图）与 wiki 网站地图上下相反：游戏里沙地在左上、粉橙树在右下；
+     wiki 是沙地左下、雪原中上、树右上。游戏里一屏看是「南北颠倒」，需与 wiki 对齐。
+   - 代码现状：`src/ui/mapprojection.h` 与 `bigmap.cpp` 的纹理 UV 都按 north=-Y、
+     屏幕 Y 向下推算，理论上是 north-up；`mapasset.cpp` 的 `sample()` 是
+     `fy=(kMapMaxY-yCm)/cellCm`（row0=南，纹理最后一行=北），`bake_map.py` 不翻转。
+     所以要么纹理/画法上还多一次翻转，要么「north=-Y」本身不对。
+   - 待办：先修 `tools/test_orientation.py`（实机 up probe 上次得到 0/1 未通过）；
+     确认后改一处：翻转底图行序（bake 或 `basemap` 的 v0/v1 交换），并同步
+     `basemapScreenToWorld` 的点击命中，画和点必须一起改。
+   - `_probe_updown.py` 的深度-亮度相关法**不能判方向**（direct r=-0.163、flipped -0.178，
+     浅水 137.6/139.9，深水 105.1/107.3，两边几乎一样），别再用它。
+2. **焦油平原缺块** —— 待查。
+   - 用户图里缺的是中南区（雪原/发光区一带）矩形拼块；当前 `assets/sn2map.bin` 来自
+     `tools/wikimap/simple.webp`（5734² 单张静态图）bake，没有 HD 瓦片拼接。
+   - `tools/wikimap/out/cal-hd.json` 里有瓦片源 `https://tiles.map.subnauticawiki.com/{z}/{x}/{y}.webp`
+     （minZoom 8、maxZoom 14、initialZoom 9.5，webMercatorPixels zoom15、canvas 原点
+     (4161536,4161536)、worldBounds game xMin -430000 yMin 259999.67 xMax -30000 yMax 555000.33、
+     maskBBox x6164 y13433 w34688 h15661、imageScale .9446、imageOffset y8987，
+     参考点 lifepod gameX -337109 gameY 433224）。`tools/` 下还没有抓瓦片的脚本。
+   - 待办：确认缺块是 simple.webp 本身没这块还是掩膜/量化丢了；需要的话写瓦片抓取拼接脚本，
+     按 cal-hd 投影对齐后重烤 `assets/sn2map.bin`。
+3. **不显示队友** —— 原因明确、改动小。
+   - `src/ui/config.h:176` `bool showTeammates = false;` 默认关闭；`markers.cpp`
+     的 `classifyClassName` 按类名含 `playercharacter`/`basecharacter` 归为
+     `MarkerKind::Teammate`，`markers.cpp` 用 `isLocalPlayerActor` 排除本地 pawn。
+   - `bigmap.cpp:734` / `minimap.cpp:436` 都按 `cfg.showTeammates` 过滤。
+   - 待办：默认改 true（或在配置里打开），实机用 sn2-lan 联机确认另一个玩家出现。
+4. **联机他人小地图黑盘** —— 无根因，待复现。
+   - 已知：`src/game/game.cpp` 的 `GameReader::refresh()` 要同时拿到
+     `World`、`PlayerController`、`PlayerPawn`（任一为空则 `snapshot_.valid=false`）；
+     2 秒日志打 `player raw: X=... Y=... Z=... heading=`。
+   - 待办：要一份他人视角的日志（`player raw` 与 `invalid` 状态、世界指针是否拿到、
+     地形 `samples`/`here` 是否在涨），没有日志没法定位。
+
+环境：游戏当前在前台时可跑实机探针（但先确认游戏窗口焦点）；Python 不在 PATH，用
+`C:/Users/HP/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe`。
