@@ -1420,3 +1420,15 @@ SetCursorPos(x0, y0) → mouse_event(0x0002) → 100 × (SetCursorPos + sleep 0.
   焦油平原缺块为上游源数据空洞（三源同点位均透明/平涂），无法靠换源补全。
 - **未跟踪临时物（未提交）**：`tools/_docmedia/`、`tools/wikimap/_sd/`、
   `tools/wikimap/_site_simple.webp`、`tools/wikimap/_tiles/`、`tools/wikimap/_tiles2/`。
+
+## 2026-12-19 v0.4.1（点位镜像、小地图倍率、未进世界隐藏）
+
+- **大地图 wiki 点位 Y 镜像**：`src/ui/bigmap.cpp` 新增 `mirroredWikiY(y) = kMapMinY + kMapMaxY - y`，
+  `drawWikiPoints()` 用它把 wiki 点位绕地图水平中线翻转后再投影（只翻 wiki 点位；用户标记、玩家箭头、
+  轨迹、点击命中仍走真实世界 Y）。数据文件 `assets/sn2map.bin` 不改。
+- **小地图独立倍率**：`src/ui/config.h` 新增 `float minimapScale = 1.25f`（配置键同名，限制 0.5–3.0）；
+  `src/ui/minimap.cpp` 的 `layoutFor()` 改用它，不再乘 DPI。320 px × 1.25 = 400 px（0.3.4 的 320 太小、
+  0.4.0 的 144 DPI 下 480 太大）。全屏地图与性能面板仍各自用 `resolveUiScale`。
+- **主界面隐藏小地图**：`minimapDraw()` 在 `!player.valid` 时直接 return（删掉原来的「无世界」占位圆盘）；
+  `src/plugin.cpp` 里登记鼠标吞点击区域时也要求 `g_reader.player().valid`，避免主界面吞点击。进世界后自动恢复。
+- **验证**：`cmake --build build`、`ctest --test-dir build` 12/12 passed；已部署 DLL（hash 见 release）。

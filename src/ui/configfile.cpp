@@ -127,6 +127,7 @@ int nearestZoomStop(float metres) {
 const char* const kKnownKeys[] = {
     "size",        "margin",        "opacity",      "visible",      "zoomMetres",
     "anchorRight", "uiScale",       "showPerf", "showGrid",      "showRangeRings", "showNorthMarker", "showCoordinates",
+    "minimapScale",
     "showDepth",   "showHeading",   "showBeacons", "showVehicles", "showBases",    "showTeammates", "markerDotMin",
     "markerDotMax", "markerLabelMetres", "clampMarkersToRim", "readoutScale",
     "readoutMinSize", "readoutMaxSize", "readoutGap", "showTerrain", "terrainOpacity",
@@ -175,6 +176,8 @@ void applyDocument(const JsonObject& obj, Config* cfg, bool isReload) {
     // 0 = follow the game window's DPI. Clamped wide here; resolveUiScale does
     // the final narrow clamp so a manual value cannot vanish the overlay.
     takeFloat(obj, "uiScale", 0.0f, 4.0f, &cfg->uiScale);
+    // 小地图独立倍率：限制在 0.5..3.0，避免手改配置把圆盘弄没。
+    takeFloat(obj, "minimapScale", 0.5f, 3.0f, &cfg->minimapScale);
 
     if (const JsonValue* zoom = obj.find("zoomMetres")) {
         if (zoom->type == JsonType::Number) {
@@ -316,6 +319,8 @@ void writeTemplate(const Config& c) {
     appendFlag(&s, "anchorRight", c.anchorRight);
     s += "  // UI scale: 0 follows the game window's DPI, a positive value pins it.\n";
     appendFloat(&s, "uiScale", c.uiScale);
+    s += "  // Minimap-only scale: 1.25 = 0.3.4's 320 px -> 400 px; not affected by uiScale.\n";
+    appendFloat(&s, "minimapScale", c.minimapScale);
     s += "  // Performance panel (F3) shown on startup; F3 toggles it at runtime.\n";
     appendFlag(&s, "showPerf", c.showPerf);
     s += "  // Background alpha, 0 (invisible) .. 1 (solid).\n";

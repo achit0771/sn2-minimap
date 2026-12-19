@@ -354,7 +354,9 @@ void drawCallback(void* drawList, void* io, void* user) {
                 r = std::sqrt(hw * hw + hh * hh);
                 consuming = true;
             }
-        } else if (minimapDiscGeometry(g_painter, settings(), &cx, &cy, &r)) {
+        } else if (g_reader.player().valid &&
+                   minimapDiscGeometry(g_painter, settings(), &cx, &cy, &r)) {
+            // 主界面 / 未进世界时小地图不绘制，也就不应该吞掉这个区域的鼠标点击。
             consuming = true;
         }
 

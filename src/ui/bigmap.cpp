@@ -554,6 +554,16 @@ void drawTrail(Painter& p, const Panel& panel, const PlayerState& player, const 
     }
 }
 
+// Wiki point Y, mirrored about the map's horizontal mid-line for display.
+//
+// The basemap was changed to south-up and the user reports the wiki points did
+// not follow it; flipping the draw-time Y here mirrors only the wiki overlay
+// without touching the baked world coordinates in assets/sn2map.bin. The
+// projection and every other layer keep using the real world Y.
+static double mirroredWikiY(double yCm) {
+    return kMapMinY + kMapMaxY - yCm;
+}
+
 void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centreY,
                     double metresPerPixel, const Config& cfg) {
     if (!cfg.bigMapShowPoints) {
@@ -590,7 +600,8 @@ void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centr
     for (const MapPoint& point : map.points()) {
         float sx = 0.0f;
         float sy = 0.0f;
-        worldToScreenImpl(point.xCm, point.yCm, centreX, centreY, metresPerPixel, panel, &sx, &sy);
+        worldToScreenImpl(point.xCm, mirroredWikiY(point.yCm), centreX, centreY, metresPerPixel,
+                          panel, &sx, &sy);
         // Inside the panel only: the panel is the map, and a dot outside it
         // would be drawn over the game.
         if (sx < panel.x0 || sx > panel.x1 || sy < panel.y0 || sy > panel.y1) {

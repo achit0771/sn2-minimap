@@ -36,7 +36,12 @@ Layout layoutFor(const Painter& painter, const Config& cfg) {
     // one place. The same function answers the draw path and the mouse hit test
     // (minimapScreenToWorld / minimapDiscGeometry), so a DPI change cannot move
     // the drawn disc away from the region that swallows clicks.
-    const float s = resolveUiScale(cfg.uiScale);
+    // 小地图尺寸只受 cfg.minimapScale 控制，不再跟随 DPI。
+    // 0.4.0 的 uiScale 会把 320 px 放大到 480 px（144 DPI 下 1.5 倍）；
+    // 0.3.4 的 320 px 又偏小，所以用可调的 minimapScale（默认 1.25 => 400 px）。
+    // 全屏地图（bigmap.cpp）与性能面板（perfpanel.cpp）仍各自用 resolveUiScale，
+    // 不受这里的改动影响。
+    const float s = cfg.minimapScale;
     const float r = cfg.size * 0.5f * s;
     const float margin = cfg.margin * s;
     const float y = r + margin;
@@ -617,7 +622,9 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
 
 void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers,
                  const TerrainSnapshot& terrain, const TrailSnapshot& trail, const Config& cfg) {
-    if (!painter.ready() || !cfg.visible) {
+    if (!painter.ready() || !cfg.visible || !player.valid) {
+        // 主界面 / 未进世界时 player.valid 为 false：小地图没有内容可显示，
+        // 直接不画，不再画背景圆盘和 "无世界" 占位。进世界后自动恢复。
         return;
     }
     const Layout l = layoutFor(painter, cfg);
@@ -634,15 +641,6 @@ void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapsh
     }
     drawRangeRings(painter, l, cfg);
     drawGrid(painter, l, cfg);
-
-    if (!player.valid) {
-        // Keep the frame visible but obviously inert, so a missing world is
-        // diagnosable at a glance instead of looking like a broken mod.
-        const float size = painter.baseTextSize() * 1.2f * l.scale;
-        const float w = painter.textCjkWidth("无世界", size);
-        painter.textCjk(l.cx - w * 0.5f, l.cy - size * 0.5f, cfg.colText, "无世界", size);
-        return;
-    }
 
     // The trail goes on the map's paper and under every icon: it is history, and
     // a history that covers the beacon you are swimming towards is worse than no

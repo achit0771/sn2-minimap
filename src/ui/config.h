@@ -103,6 +103,11 @@ struct Config {
     // hand (mouse hit areas follow the same factor, see resolveUiScale).
     float uiScale = 0.0f;
 
+    // 仅用于小地图圆盘的独立倍率（不乘 DPI，也不影响全屏地图 / 性能面板）。
+    // 0.3.4 的 320 px 觉得太小、0.4.0 的 320*1.5=480 px 觉得太大时的中间值：
+    // 1.25 => 400 px。改这里等于改小地图整体尺寸与命中区域。
+    float minimapScale = 1.25f;
+
     // Performance panel (F3). Startup value only - F3 toggles it at runtime,
     // like visible, so a settings reload does not bring it back or take it away.
     bool showPerf = false;
