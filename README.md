@@ -12,6 +12,32 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
 那个位移随镜像布局变化（141370 → 142521 就从 `0x07BF0D83` 变成 `0x07BF4D43`），
 按全宽比会误判成「不支持的构建」而拒绝加载。
 
+## v0.5.0-alpha.1 测试版
+
+第一次按 `M` 才读取底图。准备期间面板提示“正在加载底图”，地点和底图就绪后一起出现。
+成功上传后释放插件的调色板像素和上传缓冲，保留 Wiki 地点。关闭大地图后，
+引擎纹理留在本次游戏会话中供下次打开复用。仅使用小地图时无需创建这张纹理。
+
+在 `sn2minimap.json` 设置 `"bigMapTextureSize": 2048` 可降低底图分辨率。
+旧配置缺少此项时沿用 4096。首次打开后修改这项需要重启游戏。
+
+| bigMapTextureSize | 每像素约覆盖 | 单张 BGRA8 像素数据 |
+|---|---:|---:|
+| 1024 | 3.2 米 | 4 MiB |
+| 2048 | 1.6 米 | 16 MiB |
+| 4096（默认） | 0.8 米 | 64 MiB |
+
+按 `F3` 可查看底图状态、纹理像素量和插件保留的索引图大小。
+表中只计算纹理像素。首次打开会临时分配同等大小的上传缓冲，创建纹理仍可能短暂停顿。
+纹理注册失败时使用矩形绘制，并保留所选分辨率及以下的索引图。底图缺失或损坏时，
+面板显示提示，玩家标记仍可用。修复文件后重启游戏。
+
+地形尚未加载时，采样器会在玩家静止且中心格为空时每秒重试一次。
+遇到黑盘可查看 `sn2minimap.log` 中的 `terrainLayer` 和 `filledBlocks`。
+`empty` 表示圆盘内尚无有效高度，`disabled` 表示配置关闭地形，`transparent`
+表示透明度为零。`filledBlocks` 记录有有效高度的格数及圆盘内总格数。
+仍需在受影响的联机客户端确认恢复效果。
+
 ## 版本
 
 发行 tag 对应 [PLAN.md](PLAN.md) §5 的功能分层，**不对应代码里曾经写过的数字**。
@@ -73,7 +99,7 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
 - **DPI 适配**：大地图面板与字号、标记、列表、点击半径与拖拽判定阈值按游戏窗口 DPI
   缩放（`uiScale = 0` 表示自动跟随窗口 DPI；填正数如 1.5 表示固定系数）；小地图圆盘
   不跟随 DPI，改由独立倍率 `minimapScale` 控制（默认 1.25 → 320×1.25 = 400 px）
-- **性能面板**：`F3` 开关，左下角显示本插件绘制耗时、帧间隔、drawlist 的顶点/索引/cmd
+- **性能面板**：`F3` 开关，左下角显示底图资源状态、本插件绘制耗时、帧间隔、drawlist 的顶点/索引/cmd
   计数与剩余顶点余量、当前 UI 缩放（`showPerf` 可设启动默认值）
 
 标记不是靠 `GetAllActorsOfClass` 找的 —— 那条路走不通（游戏根本不实例化那些类）。
@@ -93,9 +119,8 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
 
 底图是**离线烘焙**成「每格一个调色板索引」的多级分辨率位图
 （`assets/sn2map.bin`，由 `tools/bake_map.py` + `tools/bake_compress.cpp` 生成）。
-运行时按当前尺度选一级，然后有两条路：把它当纹理贴上去（`AddImage`，一次 draw
-call，清晰度到 texel 级），或者把同色相邻格合并成矩形再画。后者是前者的退路 ——
-纹理上传任何一步失败就自动退回矩形，画面变糙但不会空。
+首次开图时后台线程解压所选分辨率及以下的层级，转换最高可用层级的颜色。
+游戏线程创建纹理并交给绘制回调。纹理不可用时，按当前尺度选择层级并合并同色矩形。
 
 纹理这条路绕了三个弯，都记在 NOTES 的《底图改成纹理绘制》：`CreateTransient` 的
 `FName` 按值传而 `RegisterTexture` 的按引用传；`ImTextureID` 是纹理表的下标
@@ -132,7 +157,7 @@ call，清晰度到 texel 级），或者把同色相邻格合并成矩形再画
 ## 配置文件
 
 首次启动会在 `mods\sn2-minimap\` 写出 `sn2minimap.json`，内容就是全部默认值。
-改完保存即生效（热重载，不用重启）。写法见 `src/ui/config.h` 的字段注释。
+多数设置支持热重载，底图分辨率在本次游戏首次开图时确定。写法见 `src/ui/config.h` 的字段注释。
 
 和大地图标记相关的三个键：`bigMapShowUserMarks`（画不画自己的标记）、
 `bigMapMarkHitPx`（点中标记的半径，像素，默认 12）、
@@ -202,7 +227,7 @@ python tools\deploy.py
 它会把 `build\sn2-minimap.dll`、仓库根的 `mod.json` 和 `assets\sn2map.bin`
 一起复制过去。前两个必须成对更新：加载器从 `mod.json` 读版本、从 DLL 取代码，
 两者对不上时它不会报警。`sn2map.bin` 缺了不报错 —— 圆盘和所有实时功能照常工作，
-只有大地图的底图变成一块空面板（`deploy.py` 会打一条警告，并提示去跑
+大地图会提示底图不可用（`deploy.py` 会打一条警告，并提示去跑
 `tools/bake_map.py`）。
 
 游戏还开着的时候脚本会拒绝执行 —— 插件 DLL 被加载器映射着，覆盖要么失败，要么
@@ -262,7 +287,8 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-十二个：`geom`（圆盘变换）、`json`（设置解析）、`configfile`（首次运行写出的模板真的
+共 14 项，包括 `terrain_streaming`（延迟加载、静止与切换世界）、 `basemap_resources`（异步解码、三档画质、纹理复用、释放和失败回退）、
+`geom`（圆盘变换）、`json`（设置解析）、`configfile`（首次运行写出的模板真的
 能被自己的解析器读回来）、`palette`（深度色带：每档颜色互不相同、越深越暗）、
 `mapasset`（C++ 读回 python 烤出来的 `sn2map.bin`，两种语言一个文件格式，
 没有任何东西保证它们一致，只有这个测试保证）、`basemap`（矩形合并的合成用例）、
@@ -319,7 +345,7 @@ python tools/gen_offsets.py
 `Tick` 那两条 prologue 常量（`UGameViewportClient::Tick` / `UWorld::Tick`）在加载器里
 已经有定义但没有任何引用 —— 也就是说挂错地址时**不会**有人替我们拦下来。护栏因此
 落在数据侧：不缓存任何引擎对象指针，每帧从 `GWorld` 重新解析
-`PlayerController → Pawn`，地形每帧从关卡 actor 数组重建 proxy 列表（`terrain.cpp`
+`PlayerController → Pawn`，地形在每个需要采样的 Tick 从关卡 actor 数组重建 proxy 列表（`terrain.cpp`
 的 `discoverLandscapes(world, ..., false)`），指针不成立就当「本帧没有数据」，宁可空白
 也不解引用。这一条是被真实崩溃换来的，见 NOTES.md。
 
@@ -345,6 +371,8 @@ src/
                      vtx/idx 计数，用来判断「图被 16 位索引吃掉了」而不是「合并得少」）
     palette.h        深度 -> 颜色（纯函数，可单测）
     terrain_draw.h/.cpp  把高度网格画成圆盘内的色带
+    basemap_resources.h/.cpp 首次开图、后台准备、资源发布与回退
+    texture.h/.cpp   游戏线程创建和注册纹理
     mapasset.h/.cpp  读回 assets/sn2map.bin（MSZIP via cabinet.dll）、按尺度选级
   ui/
     config.h         尺寸、颜色、开关
@@ -389,8 +417,10 @@ tools/
   test_json.cpp      设置解析的单测
   test_configfile.cpp 首次运行模板的往返测试
   test_palette.cpp   深度色带的单测
+  test_terrain_streaming.cpp 模拟地形延迟加载、静止后恢复和切换世界
   test_mapasset.cpp  C++ 读回 python 烤出来的底图（真实文件，非合成）
   test_basemap.cpp   矩形合并的合成用例
+  test_basemap_resources.cpp 底图资源生命周期和模拟上传
   test_basemap_asset.cpp 合并在真实底图 + 真实面板尺寸下的矩形数与覆盖率
   mutate.py          往源码里注入错误，验证单测真的会失败
   release_zip.py     打 release 附件：mod.json + dll + sn2map.bin + README，平铺在根

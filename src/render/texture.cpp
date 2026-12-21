@@ -20,23 +20,12 @@
 
 #include <windows.h>
 
-#include <vector>
-
 #include "offsets.h"
-#include "render/mapasset.h"
 #include "util/log.h"
 #include "util/symbols.h"
 
 namespace sn2mm {
 namespace {
-
-// The rung to upload. 4096 is the finest the asset carries: 0.8 m per texel
-// over the 3276.8 m map, 67 MB once expanded to BGRA. The old choice was 2048
-// (16.7 MB, 1.6 m per texel), which looked flat next to the wiki map because
-// the panel can zoom to 0.2 m per pixel -- one texel then covers eight screen
-// pixels. The upload is a one-off CreateTransient on first draw, so the cost
-// is a single stall at startup rather than per-frame bandwidth.
-constexpr int kUploadMip = 5;  // 4096 x 4096
 
 // BGRA8. Confirmed from the format table the factory indexes.
 constexpr int kPixelFormatBGRA8 = 2;
@@ -89,38 +78,10 @@ struct TextureHandle {
 
 }  // namespace
 
-void MapTexture::ensure() {
-    if (attempted_) {
-        return;
-    }
-    attempted_ = true;
-
-    const MapAsset& map = mapAsset();
-    if (!map.ready()) {
-        error_ = "no map asset";
-        SN2MM_WARN("basemap texture: %s; keeping rectangles", error_.c_str());
-        return;
-    }
-    if (kUploadMip >= map.mipCount()) {
-        error_ = "asset has too few mips";
-        SN2MM_WARN("basemap texture: %s; keeping rectangles", error_.c_str());
-        return;
-    }
-
-    const int texels = map.mipSize(kUploadMip);
-    const unsigned char* indices = map.mipPixels(kUploadMip);
-    const unsigned char* palette = map.paletteTriples();
-    if (texels <= 0 || indices == nullptr || palette == nullptr) {
-        error_ = "asset has no pixel data";
-        SN2MM_WARN("basemap texture: %s; keeping rectangles", error_.c_str());
-        return;
-    }
-
+std::uint64_t uploadBasemap(const std::uint8_t* bgra, int texels) {
+    if (!bgra || texels <= 0) return 0;
     const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    if (base == 0) {
-        error_ = "no module base";
-        return;
-    }
+    if (base == 0) return 0;
     auto nameCtor = reinterpret_cast<FnFNameCtor>(
         symbolAddress(base, rva::RVA_FName_Construct, nullptr));
     auto createTransient = reinterpret_cast<FnCreateTransient>(
@@ -129,88 +90,39 @@ void MapTexture::ensure() {
         symbolAddress(base, rva::RVA_FImGuiModule_RegisterTexture, nullptr));
     auto setInternalFlags = reinterpret_cast<FnSetInternalFlags>(
         symbolAddress(base, rva::RVA_UObjectBaseUtility_SetInternalFlags, nullptr));
-    if (nameCtor == nullptr || createTransient == nullptr || registerTexture == nullptr) {
-        error_ = "texture symbols missing";
-        SN2MM_WARN("basemap texture: %s; keeping rectangles", error_.c_str());
-        return;
+    if (!nameCtor || !createTransient || !registerTexture || !setInternalFlags) {
+        SN2MM_WARN("basemap texture: texture or GC protection unavailable");
+        return 0;
     }
 
-    // Expand the palette. The asset stores R,G,B triples and the texture is
-    // declared BGRA8, so byte 0 is read by the GPU as blue: the red and blue
-    // bytes have to swap here or the map is painted with its channels exchanged.
-    //
-    // This was wrong for months and nothing caught it, because a swapped map is
-    // still a plausible map - it just is not this one. The wiki's sand came out
-    // pale blue and its ocean came out brown. Measured on a 2464x1504 panel
-    // screenshot, sampling 2485 pixels at the player's own view scale against
-    // tools/wikimap/simple.webp: mean absolute channel error 32.80 as R,G,B and
-    // 10.66 as B,G,R. paletteColour() below always had this right - it packs
-    // 0xAABBGGRR by hand - so only the texture path was affected.
-    const size_t pixels = static_cast<size_t>(texels) * static_cast<size_t>(texels);
-    std::vector<unsigned char> bgra(pixels * 4);
-    for (size_t i = 0; i < pixels; ++i) {
-        const unsigned char* rgb = palette + static_cast<size_t>(indices[i]) * 3;
-        unsigned char* out = bgra.data() + i * 4;
-        out[0] = rgb[2];
-        out[1] = rgb[1];
-        out[2] = rgb[0];
-        out[3] = 255;
+    unsigned long long fname = 0;
+    nameCtor(&fname, kTextureName);
+
+    DataView view{bgra, 4LL * texels * texels};
+    void* texture = createTransient(texels, texels, kPixelFormatBGRA8, fname, &view);
+    if (!texture) {
+        SN2MM_WARN("basemap texture: CreateTransient failed");
+        return 0;
     }
 
-    // CreateTransient builds the UObject, but its GPU resource is only
-    // created on the render thread. Registering it immediately and then
-    // drawing it in the same frame resolves to an entry whose texture has
-    // no resource yet, and the renderer falls back to its default white
-    // texture - which is exactly the flat panel the first runs drew.
-    // Flushing forces the resource into existence before the id is used.
+    // Drain pending render commands before publishing the handle. Creation and
+    // registration both run within this world tick, before the next engine GC.
     if (auto flush = reinterpret_cast<FnFlushRenderingCommands>(
             symbolAddress(base, rva::RVA_FlushRenderingCommands, nullptr))) {
         flush();
     }
-    unsigned long long fname = 0;
-    nameCtor(&fname, kTextureName);
 
-    DataView view{bgra.data(), static_cast<long long>(bgra.size())};
-    void* texture = createTransient(texels, texels, kPixelFormatBGRA8, fname, &view);
-    if (texture == nullptr) {
-        error_ = "CreateTransient returned null";
-        SN2MM_WARN("basemap texture: %s; keeping rectangles", error_.c_str());
-        return;
-    }
-
-    // Root it before anything else can run: the object exists only as a raw
-    // pointer from here on, and nothing in the engine references it.
-    if (setInternalFlags != nullptr) {
-        setInternalFlags(texture, kInternalFlagRootSet);
-    } else {
-        SN2MM_WARN("basemap texture: no SetInternalFlags; the texture may be collected");
-    }
-
-    // The module ignores its `this` and works off its own singleton, which is
-    // why a null here is harmless - see the disassembly note in texture.h.
+    // This engine build uses the module singleton internally.
     TextureHandle handle;
     registerTexture(nullptr, &handle, &fname, texture, false);
-    if (handle.id < 0) {
-        error_ = "RegisterTexture gave no id";
-        SN2MM_WARN("basemap texture: %s; keeping rectangles", error_.c_str());
-        return;
+    if (handle.id <= 0) {
+        SN2MM_WARN("basemap texture: RegisterTexture gave no usable id");
+        return 0;
     }
-
-    // What AddImage has to carry is the handle's index, not the UTexture*.
-    // The renderer resolves an ImTextureID through the module's texture table
-    // (ReleaseTexture scales the id by 0xD0, the entry stride), so a raw
-    // UTexture* lands far outside the table and samples as missing-texture
-    // magenta - which is exactly what the first run drew.
-    id_ = static_cast<std::uint64_t>(handle.id);
-    texels_ = texels;
-    SN2MM_INFO("basemap texture: %dx%d uploaded as id %llu (%.1f m per texel)",
-               texels, texels, static_cast<unsigned long long>(id_),
-               map.cmPerTexel(kUploadMip) / 100.0);
-}
-
-MapTexture& mapTexture() {
-    static MapTexture instance;
-    return instance;
+    // Retain only a successfully registered texture. A failed registration
+    // leaves no external reference and the engine can collect the object.
+    setInternalFlags(texture, kInternalFlagRootSet);
+    return static_cast<std::uint64_t>(handle.id);
 }
 
 }  // namespace sn2mm

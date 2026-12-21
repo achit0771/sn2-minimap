@@ -284,6 +284,7 @@ bool TerrainSampler::init(uintptr_t moduleBase) {
     return ready_;
 }
 
+#ifndef SN2MM_TEST_TERRAIN
 bool TerrainSampler::discoverLandscapes(void* world, const FVector& playerLocation, bool verbose) {
     for (int g = 0; g < groupCount_; ++g) {
         groups_[g] = ProxyGroup{};
@@ -480,6 +481,8 @@ float TerrainSampler::sampleWorld(double xCm, double yCm) {
     return static_cast<float>(best);
 }
 
+#endif  // SN2MM_TEST_TERRAIN
+
 void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t nowMs) {
     if (!ready_ || world == nullptr) {
         return;
@@ -488,14 +491,23 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
     // New verification epoch: every proxy re-proves its identity once this tick,
     // and every sample after that reuses the answer.
     ++verifyEpoch_;
-    // A level change invalidates both the landscape pointers and every cached
-    // height: the new world's seabed is a different shape in the same window.
-    if (world != lastWorld_) {
+    // A new world invalidates both the terrain samples and proxy class cache.
+    const bool changedWorld = world != lastWorld_;
+    if (changedWorld) {
         if (lastWorld_ != nullptr) {
             SN2MM_INFO("terrain grid cleared: world changed");
         }
         lastWorld_ = world;
         std::memset(tags_, 0, sizeof(tags_));
+        // Only slot 0 can ever represent tag 0. A reset must not publish a
+        // fictitious sea-level sample there or preserve a previous world.
+        cache_[0] = std::nanf("");
+        retry_ = {};
+        classCache_ = {};
+        budget_ = 64;
+        lastPublishMs_ = 0;
+        pendingPublish_ = false;
+        nextDiscoveryMs_ = 0;
         cursorCol_ = 0;
         windowHalf_ = 0;
         ringProbed_ = 0;
@@ -512,39 +524,6 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
         origins_[writeIndex_][0] = playerLocation.X;
         origins_[writeIndex_][1] = playerLocation.Y;
         published_.store(writeIndex_, std::memory_order_release);
-
-        if (!discoverLandscapes(world, playerLocation, true)) {
-            // Not fatal and worth saying once per world: a level with no
-            // landscape is normal (the main-menu map, a test map), and the disc
-            // simply draws without bathymetry.
-            SN2MM_INFO("terrain: no landscape actors with components in this world");
-            groupCount_ = 0;
-            return;
-        }
-        SN2MM_INFO("terrain: %d famil%s of landscape proxies, cell %.0f m "
-                   "(grid %d x %d = %.1f km)",
-                   groupCount_, groupCount_ == 1 ? "y" : "ies",
-                   kTerrainCellCm / 100.0, kTerrainCells, kTerrainCells,
-                   kTerrainCells * kTerrainCellCm / 100000.0);
-    }
-    // Rebuild the proxy list from the live level every tick. This is the crash
-    // fix, not a convenience: a cached actor pointer can outlive its actor, and
-    // the query dereferences whatever is at +0x2E8 without a null test. Only the
-    // actors reachable from the level's actor array right now are guaranteed to
-    // be live, so that array is the only trustworthy source for the list.
-    //
-    // The cost is one pass over the level's actors per tick, which the marker
-    // scan already pays for the same reason. The heights already in the cache
-    // stay valid: they were measured, not inferred.
-    if (!discoverLandscapes(world, playerLocation, false)) {
-        if (groupCount_ > 0) {
-            SN2MM_INFO("terrain: no live landscape proxies remain");
-        }
-        groupCount_ = 0;
-        return;
-    }
-    if (groupCount_ <= 0) {
-        return;
     }
 
     // The player's cell, and the world coordinate of the cell grid's origin.
@@ -555,6 +534,59 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
         static_cast<int64_t>(std::floor(playerLocation.X / kTerrainCellCm));
     const int64_t playerCellY =
         static_cast<int64_t>(std::floor(playerLocation.Y / kTerrainCellCm));
+
+    const bool moved = changedWorld || publishedCellX_ != playerCellX ||
+                       publishedCellY_ != playerCellY;
+    const int centre = slotOf(playerCellX, playerCellY);
+    const auto centreTag = tagOf(playerCellX, playerCellY);
+    const bool missingCentre = tags_[centre] != centreTag || std::isnan(cache_[centre]);
+    const bool stopped = fillExhausted_ || windowHalf_ >= kTerrainHalf;
+    bool recovered = false;
+    const bool retryCentre = retry_.due(nowMs, stopped && !moved, missingCentre);
+
+    // Once the ring walk has stopped, there are no engine queries until
+    // movement or a scheduled retry. Skip discovery entirely on these ticks.
+    // Never reuse an actor pointer on a tick that does need to sample.
+    if (stopped && !moved && !retryCentre) {
+        if (nowMs - lastPublishMs_ >= 1000 && pendingPublish_) {
+            publish(playerCellX, playerCellY);
+            lastPublishMs_ = nowMs;
+            pendingPublish_ = false;
+        }
+        return;
+    }
+    // Streaming can leave the entire actor list without a usable landscape.
+    // Back off only in that case. Never hold up an active sampling pass.
+    if (nowMs < nextDiscoveryMs_) return;
+    if (!discoverLandscapes(world, playerLocation, changedWorld)) {
+        nextDiscoveryMs_ = nowMs + 250;
+        if (changedWorld) SN2MM_INFO("terrain: waiting for landscape components");
+        return;
+    }
+    if (changedWorld) {
+        SN2MM_INFO("terrain: %d proxy groups, cell %.0f m, grid %dx%d", groupCount_,
+                   kTerrainCellCm / 100.0, kTerrainCells, kTerrainCells);
+    }
+    if (retryCentre) {
+        const float height = sampleWorld((static_cast<double>(playerCellX) + 0.5) * kTerrainCellCm,
+                                         (static_cast<double>(playerCellY) + 0.5) * kTerrainCellCm);
+        ++samples_;
+        if (std::isnan(height)) {
+            ++misses_;
+        } else {
+            cache_[centre] = height;
+            tags_[centre] = centreTag;
+            recovered = true;
+            SN2MM_INFO("terrain: centre recovered after streaming, resuming fill");
+        }
+    }
+    if (terrainFillRestart(moved || recovered, fillExhausted_, windowHalf_)) {
+        fillExhausted_ = false;
+        cursorCol_ = 0;
+        windowHalf_ = 0;
+        ringProbed_ = 0;
+        ringMissed_ = 0;
+    }
 
     // Fill. Ring order, nearest first, resuming where the previous tick stopped.
     // The budget is a call count: measurement showed a call is cheap (the probe's
@@ -598,7 +630,10 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
         const int64_t gy = playerCellY + dj;
         const int slot = slotOf(gx, gy);
         const int64_t tag = tagOf(gx, gy);
-        if (tags_[slot] == tag) {
+        // Do not make transient misses permanent. Keep distant misses cached:
+        // a full scan of the unloaded outer area would be expensive on movement.
+        const bool nearPlayer = ring <= 2;
+        if (tags_[slot] == tag && (!nearPlayer || !std::isnan(cache_[slot]))) {
             // Already sampled: skip it for the cost of a comparison, and do not
             // charge it to the budget. Charging it was what made the restart
             // useless in practice - the first walk after a restart re-reads all
@@ -648,27 +683,10 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
     // Republish when the player has crossed into a new cell, or on a slow timer
     // so a fill that is still in progress becomes visible without waiting for
     // the player to move.
-    const bool moved = publishedCellX_ != playerCellX || publishedCellY_ != playerCellY;
-    if (terrainFillRestart(moved, fillExhausted_, windowHalf_)) {
-        // Walking into a new cell can bring newly streamed landscape into range,
-        // so the "nothing further out" verdict is only good until the player
-        // moves. Restart the walk from the centre rather than continuing from the
-        // ring that stopped it: cells already in the cache are skipped by their
-        // tag for the cost of a comparison, so re-walking is nearly free and it
-        // finds the new edge instead of crawling outward a ring per segment.
-        //
-        // This also covers the other way the walk ends: running out of rings.
-        // That used to leave the window pinned to wherever the player stood when
-        // the last ring closed, and nothing ever restarted it - see
-        // terrainFillRestart() for how that looked from the player's seat.
-        fillExhausted_ = false;
-        cursorCol_ = 0;
-        windowHalf_ = 0;
-        ringProbed_ = 0;
-        ringMissed_ = 0;
-    }
     const bool stale = nowMs - lastPublishMs_ >= 1000;
-    if (moved || stale) {
+    pendingPublish_ = pendingPublish_ || spent > 0;
+    if (moved || (stale && pendingPublish_) || recovered) {
+        pendingPublish_ = false;
         publish(playerCellX, playerCellY);
         lastPublishMs_ = nowMs;
     }

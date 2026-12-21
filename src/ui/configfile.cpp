@@ -135,7 +135,7 @@ const char* const kKnownKeys[] = {
     "colCeilingWarn", "colBackground", "colBorder",
     "colGrid",     "colRing",       "colPlayer",    "colNorth",     "colText",
     "colBeacon",   "colVehicle",    "colBase",      "colMarkerText", "colTeammate",
-    "bigMapShowPoints", "bigMapMaxLabels", "bigMapShowUserMarks", "bigMapMarkHitPx",
+    "bigMapTextureSize", "bigMapShowPoints", "bigMapMaxLabels", "bigMapShowUserMarks", "bigMapMarkHitPx",
     "bigMapShowBearing",
     "marksSaveId",
     "showTrail", "trailMinutes", "trailSampleMetres", "trailOnDisc", "trailOnBigMap",
@@ -231,6 +231,13 @@ void applyDocument(const JsonObject& obj, Config* cfg, bool isReload) {
     // marks needed them, so the two that shipped in v0.4.0 (bigMapShowPoints and
     // bigMapMaxLabels) were writable in the file and silently ignored on read -
     // a key in kKnownKeys is only "known" in the sense of not being warned about.
+    if (const auto* v = obj.find("bigMapTextureSize"); v && v->type == JsonType::Number) {
+        if (v->number == 1024 || v->number == 2048 || v->number == 4096) {
+            cfg->bigMapTextureSize = static_cast<int>(v->number);
+        } else {
+            SN2MM_WARN("settings: bigMapTextureSize must be 1024, 2048 or 4096");
+        }
+    }
     takeBool(obj, "bigMapShowPoints", &cfg->bigMapShowPoints);
     takeInt(obj, "bigMapMaxLabels", 0, 400, &cfg->bigMapMaxLabels);
     takeBool(obj, "bigMapShowUserMarks", &cfg->bigMapShowUserMarks);
@@ -373,6 +380,8 @@ void writeTemplate(const Config& c) {
     appendFloat(&s, "ceilingWarnTint", c.ceilingWarnTint);
 
     s += "\n  // Fullscreen map (M).\n";
+    s += "  // Texture size (1024, 2048, 4096). Restart to change after first open.\n";
+    appendInt(&s, "bigMapTextureSize", c.bigMapTextureSize);
     appendFlag(&s, "bigMapShowPoints", c.bigMapShowPoints);
     s += "  // Upper bound on the wiki labels drawn at once.\n";
     appendInt(&s, "bigMapMaxLabels", c.bigMapMaxLabels);

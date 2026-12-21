@@ -158,6 +158,28 @@ inline bool terrainFillRestart(bool moved, bool fillExhausted, int windowHalf) {
     return fillExhausted || windowHalf > kTerrainHalf - 1;
 }
 
+// Terrain may stream in after the player. A failed query is not a height.
+// Revisit the centre when the walk stalls, even if the player stays put.
+// When it succeeds, restart the normal ring walk to fill the surrounding area.
+class TerrainRetry {
+public:
+    bool due(uint64_t nowMs, bool stopped, bool missingCentre) {
+        if (!missingCentre) {
+            nextMs_ = 0;
+            return false;
+        }
+        if (!stopped) return false;
+        if (nextMs_ == 0 || nowMs >= nextMs_) {
+            const bool retry = nextMs_ != 0;
+            nextMs_ = nowMs + 1000;
+            return retry;
+        }
+        return false;
+    }
+private:
+    uint64_t nextMs_ = 0;
+};
+
 // A landscape actor plus the identity it had when it was verified.
 //
 // The two vtable words are what make a cached pointer safe to call into. A
@@ -235,16 +257,14 @@ public:
     // the landscape.
     float heightAtWorld(double xCm, double yCm) const;
 
-    // The landscape's own answer at a world XY, in centimetres, or NaN when no
-    // proxy covers the point. Game thread only. Kept for calibration against
-    // things whose world Z is already known (base modules sit on the sea floor).
-    float rawHeightAt(double xCm, double yCm) { return sampleWorld(xCm, yCm); }
-
 private:
     // `verbose` logs each family and what it answers at the player. Discovery
     // now runs once per sampling tick, so that has to be off by default - the
     // walk is the safety mechanism, and a log line per tick would bury the log.
     bool discoverLandscapes(void* world, const FVector& playerLocation, bool verbose);
+#ifdef SN2MM_TEST_TERRAIN
+    friend struct TerrainTest;
+#endif
     // Height at a world XY, in centimetres, or NaN when no landscape covers it.
     float sampleWorld(double xCm, double yCm);
     void publish(int64_t playerCellX, int64_t playerCellY);
@@ -345,9 +365,12 @@ private:
     // True once the fill has decided there is nothing further out to sample, so
     // the log can say why the grid stopped growing instead of looking stuck.
     bool fillExhausted_ = false;
+    TerrainRetry retry_;
 
     void* lastWorld_ = nullptr;
     uint64_t lastPublishMs_ = 0;
+    bool pendingPublish_ = false;
+    uint64_t nextDiscoveryMs_ = 0;
     int64_t publishedCellX_ = 0;
     int64_t publishedCellY_ = 0;
     std::atomic<uint64_t> sequence_{0};

@@ -16,13 +16,18 @@
 
 namespace sn2mm {
 
+struct TerrainCoverage {
+    int sampled = 0;  // blocks inside the disc
+    int filled = 0;   // blocks with a usable height
+};
+
 // `cx`/`cy`/`radius` are the disc, in client pixels; `heading` rotates the
 // bathymetry with the disc like every other layer (the map is heading-up),
 // `surfaceZCm` is the water surface's world Z, needed to turn a seabed height
 // into a depth, and `playerZCm` is what a surface is compared against to decide
 // whether it is overhead (see ceiling.h).
-void drawTerrain(Painter& painter, float cx, float cy, float radius, double heading,
-                 double playerXCm, double playerYCm, double playerZCm, double surfaceZCm,
-                 float metresPerRadius, const TerrainSnapshot& terrain, const Config& cfg);
+TerrainCoverage drawTerrain(Painter& painter, float cx, float cy, float radius, double heading,
+                            double playerXCm, double playerYCm, double playerZCm, double surfaceZCm,
+                            float metresPerRadius, const TerrainSnapshot& terrain, const Config& cfg);
 
 }  // namespace sn2mm

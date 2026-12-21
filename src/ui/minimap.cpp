@@ -620,12 +620,13 @@ void drawMarkers(Painter& p, const Layout& l, const MarkerSnapshot& snap, double
 
 }  // namespace
 
-void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapshot& markers,
-                 const TerrainSnapshot& terrain, const TrailSnapshot& trail, const Config& cfg) {
+TerrainCoverage minimapDraw(Painter& painter, const PlayerState& player,
+                            const MarkerSnapshot& markers, const TerrainSnapshot& terrain,
+                            const TrailSnapshot& trail, const Config& cfg) {
     if (!painter.ready() || !cfg.visible || !player.valid) {
         // 主界面 / 未进世界时 player.valid 为 false：小地图没有内容可显示，
         // 直接不画，不再画背景圆盘和 "无世界" 占位。进世界后自动恢复。
-        return;
+        return {};
     }
     const Layout l = layoutFor(painter, cfg);
 
@@ -634,10 +635,11 @@ void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapsh
     // map's paper, not an annotation on top of it. The rings and the crosshair
     // have to stay readable over it, which is why the fill is translucent and
     // the terrain layer is drawn first.
-    if (cfg.showTerrain && player.valid && terrain.valid) {
-        drawTerrain(painter, l.cx, l.cy, l.radius, player.heading, player.location.X,
-                    player.location.Y, player.location.Z, 0.0, cfg.rangeMetres(), terrain,
-                    cfg);
+    TerrainCoverage coverage;
+    if (cfg.showTerrain && terrain.valid) {
+        coverage = drawTerrain(painter, l.cx, l.cy, l.radius, player.heading, player.location.X,
+                               player.location.Y, player.location.Z, 0.0, cfg.rangeMetres(),
+                               terrain, cfg);
     }
     drawRangeRings(painter, l, cfg);
     drawGrid(painter, l, cfg);
@@ -655,6 +657,7 @@ void minimapDraw(Painter& painter, const PlayerState& player, const MarkerSnapsh
     drawPlayerArrow(painter, l, cfg);
     drawScaleLabel(painter, l, cfg);
     drawReadout(painter, l, player, cfg);
+    return coverage;
 }
 
 bool minimapScreenToWorld(const Painter& painter, const Config& cfg, float screenX, float screenY,

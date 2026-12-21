@@ -33,7 +33,7 @@
 #include "game/terrain.h"
 #include "offsets.h"
 #include "render/draw.h"
-#include "render/mapasset.h"
+#include "render/basemap_resources.h"
 #include "render/texture.h"
 #include "ui/bigmap.h"
 #include "ui/input.h"
@@ -193,12 +193,8 @@ void worldTickCallback(void* world, int tickType, float deltaSeconds, void* user
     // (loading screen), and that is exactly when the marks need to change files.
     g_userMarks.tick();
 
-    // The basemap texture is created here, on the game thread: CreateTransient
-    // allocates a UObject and registers it with the engine, neither of which is
-    // safe from the render thread the draw callback runs on. ensure() is
-    // idempotent and cheap after the first call, and the draw path falls back to
-    // rectangles until it succeeds.
-    mapTexture().ensure();
+    // Only the game thread can register the prepared texture with the engine.
+    if (!g_reader.exiting()) basemapResources().tick(uploadBasemap);
 
     const PlayerState& player = g_reader.player();
     if (player.valid) {
@@ -239,7 +235,7 @@ void worldTickCallback(void* world, int tickType, float deltaSeconds, void* user
 // layout rectangle and the client size). Runs on the render thread, where the
 // config, the painter and the snapshots all live.
 void minimapDiagnostic(int vtxBefore, int vtxAfter, const MarkerSnapshot& markers,
-                       const TerrainSnapshot& terrain, bool bigMapOpen) {
+                       const TerrainSnapshot& terrain, bool bigMapOpen, TerrainCoverage coverage = {}) {
     const Config& cfg = settings();
     const PlayerState& player = g_reader.player();
     const Painter::DrawListStats stats = g_painter.drawListStats();
@@ -260,8 +256,14 @@ void minimapDiagnostic(int vtxBefore, int vtxAfter, const MarkerSnapshot& marker
         state = "hidden:player-invalid";
     }
 
+    const char* layer = bigMapOpen || !player.valid || !cfg.visible || !g_painter.ready()
+                            ? "hidden"
+                            : !cfg.showTerrain ? "disabled"
+                            : cfg.terrainOpacity <= 0.0f ? "transparent"
+                            : !terrain.valid ? "pending"
+                            : coverage.filled == 0 ? "empty" : "available";
     char key[192];
-    std::snprintf(key, sizeof(key), "%s|%d|%d|%d|%d|%d|%d", state, static_cast<int>(cx),
+    std::snprintf(key, sizeof(key), "%s|%s|%d|%d|%d|%d|%d|%d", state, layer, static_cast<int>(cx),
                   static_cast<int>(cy), static_cast<int>(r), markers.count,
                   static_cast<int>(g_painter.width()), static_cast<int>(g_painter.height()));
     static char lastKey[192] = "";
@@ -279,7 +281,8 @@ void minimapDiagnostic(int vtxBefore, int vtxAfter, const MarkerSnapshot& marker
     SN2MM_INFO("minimap diag: state=%s vtx %d -> %d (delta %d) total=%d; ready=%d visible=%d "
                "playerValid=%d pos=(%.1f,%.1f,%.1f)m heading=%.1f; geometry=%d cx=%.1f cy=%.1f "
                "r=%.1f scale=%.2f; client=%.0fx%.0f fromWindow=%d; zoom=%.0fm showTerrain=%d "
-               "terrainValid=%d markers=%d; bigMap=%d; cfg size=%.0f margin=%.0f zoomStop=%d",
+               "terrainValid=%d markers=%d; bigMap=%d; cfg size=%.0f margin=%.0f zoomStop=%d; "
+               "terrainLayer=%s filledBlocks=%d/%d",
                state, vtxBefore, vtxAfter, delta, stats.vertices, g_painter.ready() ? 1 : 0,
                cfg.visible ? 1 : 0, player.valid ? 1 : 0, player.location.X / 100.0,
                player.location.Y / 100.0, player.location.Z / 100.0,
@@ -287,7 +290,7 @@ void minimapDiagnostic(int vtxBefore, int vtxAfter, const MarkerSnapshot& marker
                cfg.minimapScale, g_painter.width(), g_painter.height(),
                g_painter.haveClientSize() ? 1 : 0, cfg.rangeMetres(), cfg.showTerrain ? 1 : 0,
                terrain.valid ? 1 : 0, markers.count, bigMapOpen ? 1 : 0, cfg.size, cfg.margin,
-               cfg.zoomStop);
+               cfg.zoomStop, layer, coverage.filled, coverage.sampled);
 }
 
 // The render thread. The loader calls this immediately before ImGui::Render, so
@@ -376,8 +379,10 @@ void drawCallback(void* drawList, void* io, void* user) {
         }
     } else {
         const int vtxBefore = g_painter.drawListStats().vertices;
-        minimapDraw(g_painter, g_reader.player(), markers, terrain, trail, settings());
-        minimapDiagnostic(vtxBefore, g_painter.drawListStats().vertices, markers, terrain, false);
+        const auto coverage = minimapDraw(g_painter, g_reader.player(), markers, terrain, trail,
+                                          settings());
+        minimapDiagnostic(vtxBefore, g_painter.drawListStats().vertices, markers, terrain, false,
+                          coverage);
     }
     // After the painter has a size, because the disc's centre and radius come
     // from it - a click handler that ran before this would use last frame's
@@ -526,19 +531,7 @@ bool start(const Sn2Api* api) {
         SN2MM_WARN("terrain sampler init failed; terrain layer disabled");
     }
 
-    // The basemap is read once, here, and not on the frame the player first
-    // presses M: the ladder is 5.5 MB of pixels and a few milliseconds of MSZIP,
-    // both of which are a visible hitch if paid mid-frame. A missing file is not
-    // an error - the disc works without it and the big map falls back to its
-    // plain background - so this only logs.
-    if (!mapAsset().init()) {
-        SN2MM_WARN("big map basemap unavailable (%s); the panel will be empty",
-                   mapAsset().error());
-    } else {
-        SN2MM_INFO("big map basemap: %d rungs, %d palette entries, %zu wiki points",
-                   mapAsset().mipCount(), mapAsset().paletteCount(),
-                   mapAsset().points().size());
-    }
+    SN2MM_INFO("basemap: idle until first open (no pixels or texture allocated)");
 
     // The marks are per save and are the only state this mod owns, so the bind is
     // logged with the file it picked: a wrong save id is invisible until someone

@@ -1,12 +1,8 @@
 // mapasset.h - the baked wiki map, read back at run time.
 //
-// The mod cannot decode a PNG, a webp or anything else: the draw path has no
-// texture API (see render/draw.h - Painter speaks rects, circles and lines, and
-// ImDrawList::AddImage is deliberately not among them). So the map ships as what
-// the renderer can actually paint - one palette index per sample, at a ladder of
-// resolutions - and tools/bake_map.py is what produces it. The layout of the file
-// is documented there; this file is the reader, and tools/test_mapasset.cpp is
-// what fails when the two stop agreeing.
+// The file contains a palette, multiple independently compressed resolutions
+// and Wiki points. The texture and rectangle renderers share the same reader.
+// See tools/bake_map.py for the format and tools/test_mapasset.cpp for checks.
 //
 // Two facts about the file that the reader depends on and the baker is built
 // around:
@@ -77,20 +73,14 @@ struct MapMip {
 
 class MapAsset {
 public:
-    // Locates sn2map.bin beside the DLL, parses the header and decompresses
-    // every block. Returns false and fills error() when the file is missing or
-    // does not parse; the caller then draws the plain background instead of a
-    // map, which is a graceful state and not a crash.
-    //
-    // Decompression happens here, once, rather than per frame: the full ladder is
-    // 5.5 MB of raw pixels and a few milliseconds of work, which is a stall worth
-    // paying once at startup and not on the frame the player first presses M.
-    bool init();
+    // Read the ladder up to the requested size. Smaller levels remain usable
+    // by the rectangle renderer if the game cannot register a texture.
+    bool init(int maxTexels = 4096);
+    bool initAt(const wchar_t* filePath, int maxTexels = 4096);
 
-    // Same, from an explicit path. init() is this with sn2map.bin beside the
-    // DLL; the test uses it so the assertion runs against the shipped file
-    // without a copy step.
-    bool initAt(const wchar_t* filePath);
+    // Keep the Wiki layer after a successful upload, without a second CPU map.
+    size_t pixelBytes() const;
+    void discardPixels();
 
     bool ready() const { return ready_; }
     const char* error() const { return error_.c_str(); }
@@ -105,7 +95,7 @@ public:
     int mipCount() const { return static_cast<int>(mips_.size()); }
     int mipSize(int index) const;
 
-    // Centimetres per texel at rung `index`. The finest rung is 160 cm (1.6 m);
+    // Centimetres per texel at rung `index`. The finest rung is 80 cm (0.8 m);
     // each coarser rung doubles it.
     double cmPerTexel(int index) const;
 
@@ -129,13 +119,7 @@ public:
     // down when it does.
     int mipForBlockSize(double metresPerPixel, double blockPx) const;
 
-    // Raw access for the texture upload: the rung's palette indices, and the
-    // palette itself as R,G,B triples exactly as the file stores them.
-    //
-    // Both are exposed rather than folded into a "give me BGRA" helper because
-    // the byte order a texture wants is the renderer's business, not the
-    // asset's: render/texture.cpp expands these, and the palette order there is
-    // the one the shipped file actually uses (B,G,R - see paletteColour).
+    // Raw palette indices and RGB triples used to prepare BGRA pixels.
     const uint8_t* mipPixels(int index) const;
     const uint8_t* paletteTriples() const { return palette_.data(); }
 
@@ -145,7 +129,7 @@ public:
     const wchar_t* path() const { return path_; }
 
 private:
-    bool parse(const std::vector<uint8_t>& file);
+    bool parse(const std::vector<uint8_t>& file, int maxTexels);
     bool decompress(const uint8_t* in, size_t inBytes, uint8_t* out, size_t outBytes);
 
     bool ready_ = false;
@@ -155,8 +139,5 @@ private:
     std::vector<MapMip> mips_;
     std::vector<MapPoint> points_;
 };
-
-// The one instance the drawing code reads. init() is idempotent.
-MapAsset& mapAsset();
 
 }  // namespace sn2mm

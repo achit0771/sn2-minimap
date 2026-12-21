@@ -80,7 +80,7 @@ struct Cursor {
 
 }  // namespace
 
-bool MapAsset::init() {
+bool MapAsset::init(int maxTexels) {
     if (ready_) return true;
 
     const wchar_t* dir = moduleDirectory();
@@ -98,10 +98,10 @@ bool MapAsset::init() {
         SN2MM_WARN("map: %s", error_.c_str());
         return false;
     }
-    return initAt(path.c_str());
+    return initAt(path.c_str(), maxTexels);
 }
 
-bool MapAsset::initAt(const wchar_t* filePath) {
+bool MapAsset::initAt(const wchar_t* filePath, int maxTexels) {
     if (ready_) return true;
     error_.clear();
 
@@ -126,9 +126,9 @@ bool MapAsset::initAt(const wchar_t* filePath) {
     std::fseek(file, 0, SEEK_END);
     const long length = std::ftell(file);
     std::fseek(file, 0, SEEK_SET);
-    if (length <= 0) {
+    if (length <= 0 || length > 64 * 1024 * 1024) {
         std::fclose(file);
-        error_ = "sn2map.bin is empty";
+        error_ = "sn2map.bin file size out of range";
         SN2MM_WARN("map: %s", error_.c_str());
         return false;
     }
@@ -142,9 +142,9 @@ bool MapAsset::initAt(const wchar_t* filePath) {
         return false;
     }
 
-    if (!parse(raw)) {
-        // parse() already logged the reason; keep error_ set so a caller showing
-        // a status line has something to print.
+    if (!parse(raw, maxTexels)) {
+        discardPixels();
+        std::vector<MapPoint>().swap(points_);
         return false;
     }
 
@@ -158,7 +158,7 @@ bool MapAsset::initAt(const wchar_t* filePath) {
     return true;
 }
 
-bool MapAsset::parse(const std::vector<uint8_t>& file) {
+bool MapAsset::parse(const std::vector<uint8_t>& file, int maxTexels) {
     Cursor c{file.data(), file.size(), 0, true};
 
     const uint8_t* magic = c.bytes(4);
@@ -190,14 +190,17 @@ bool MapAsset::parse(const std::vector<uint8_t>& file) {
     }
     palette_.assign(palette, palette + paletteCount * 3u);
 
-    mips_.resize(mipCount);
+    mips_.reserve(mipCount);
+    uint32_t previousSize = 0;
+    size_t decodedBytes = 0;
     for (uint32_t i = 0; i < mipCount; ++i) {
         const uint32_t size = c.u32();
         const uint32_t storedBytes = c.u32();
         const uint32_t rawBytes = c.u32();
         // The out-of-range check is here rather than after the read because a
         // corrupt size must not become a 4 GB allocation.
-        if (!c.ok || size == 0 || size > 8192 || rawBytes != size * size) {
+        if (!c.ok || size <= previousSize || size > 8192 || rawBytes != size * size ||
+            storedBytes == 0 || storedBytes > rawBytes) {
             error_ = "sn2map.bin mip header is inconsistent";
             SN2MM_WARN("map: %s (mip %u, %ux%u, %u bytes)", error_.c_str(), i, size, size,
                        rawBytes);
@@ -210,7 +213,15 @@ bool MapAsset::parse(const std::vector<uint8_t>& file) {
             return false;
         }
 
-        MapMip& mip = mips_[i];
+        previousSize = size;
+        if (static_cast<int>(size) > maxTexels) continue;
+        // A valid header on each individual block cannot bound their sum.
+        decodedBytes += rawBytes;
+        if (decodedBytes > 32 * 1024 * 1024) {
+            error_ = "sn2map.bin exceeds the decoded pixel budget";
+            return false;
+        }
+        MapMip& mip = mips_.emplace_back();
         mip.size = static_cast<int>(size);
         mip.pixels.resize(rawBytes);
         if (storedBytes == rawBytes) {
@@ -220,13 +231,27 @@ bool MapAsset::parse(const std::vector<uint8_t>& file) {
             SN2MM_WARN("map: %s (mip %u)", error_.c_str(), i);
             return false;
         }
+
+        // Smaller palettes are valid too. A bad index must never reach the
+        // upload loop, which reads three bytes per palette entry.
+        if (paletteCount < 256 &&
+            *std::max_element(mip.pixels.begin(), mip.pixels.end()) >= paletteCount) {
+            error_ = "sn2map.bin palette index out of range";
+            return false;
+        }
+    }
+    if (mips_.empty()) {
+        error_ = "sn2map.bin has no suitable resolution";
+        return false;
     }
 
     const uint32_t markerCount = c.u32();
     const uint32_t markerStored = c.u32();
     const uint32_t markerRaw = c.u32();
     const uint8_t* markerBytes = c.bytes(markerStored);
-    if (!c.ok || markerBytes == nullptr) {
+    // Even an empty name needs 11 bytes for coordinates, category and length.
+    if (!c.ok || markerBytes == nullptr || markerRaw > 8 * 1024 * 1024 ||
+        markerCount > markerRaw / 11 || markerCount > 65536 || markerStored > markerRaw) {
         error_ = "sn2map.bin marker block truncated";
         SN2MM_WARN("map: %s", error_.c_str());
         return false;
@@ -305,16 +330,7 @@ uint32_t MapAsset::paletteColour(int index) const {
     if (index < 0 || index >= paletteCount()) {
         return 0xFFFF00FFu;  // magenta: a broken sample should be visible
     }
-    // The file stores palette entries as R,G,B in that order, and ImGui wants
-    // 0xAABBGGRR - red in the low byte. So the byte that lands lowest is rgb[2].
-    //
-    // Getting this backwards is invisible to any check that only asks "is this a
-    // palette entry": both orders produce a set of 64 plausible colours. What it
-    // is not invisible to is the picture. Measured on a fullscreen-map screenshot
-    // against the shipped asset, sampling 298,662 pixels inside the map square:
-    // exact palette hits were 0 (0.00%) as R,G,B and 292,822 (98.04%) as B,G,R.
-    // The map was painted with its red and blue exchanged, which is why the wiki's
-    // blue water came out brown and its sand came out pale blue.
+    // RGB triples become ImGui's packed 0xAABBGGRR colour.
     const uint8_t* rgb = palette_.data() + index * 3;
     return 0xFF000000u | (static_cast<uint32_t>(rgb[2]) << 16) |
            (static_cast<uint32_t>(rgb[1]) << 8) | static_cast<uint32_t>(rgb[0]);
@@ -399,9 +415,15 @@ int MapAsset::sample(double xCm, double yCm, int mip) const {
                        static_cast<size_t>(i)];
 }
 
-MapAsset& mapAsset() {
-    static MapAsset instance;
-    return instance;
+size_t MapAsset::pixelBytes() const {
+    size_t bytes = 0;
+    for (const auto& mip : mips_) bytes += mip.pixels.capacity();
+    return bytes;
+}
+
+void MapAsset::discardPixels() {
+    std::vector<MapMip>().swap(mips_);
+    std::vector<uint8_t>().swap(palette_);
 }
 
 }  // namespace sn2mm

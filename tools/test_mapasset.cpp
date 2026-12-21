@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
     }
     for (size_t i = 0; i < len; ++i) wide[i] = static_cast<wchar_t>(path[i]);
 
-    sn2mm::MapAsset& map = sn2mm::mapAsset();
+    sn2mm::MapAsset map;
     if (!map.initAt(wide)) {
         // A missing bake is a legitimate state for a fresh checkout, but this test
         // only exists to check the file, so it fails rather than skipping: a

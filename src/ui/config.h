@@ -208,6 +208,9 @@ struct Config {
     float readoutGap = 6.0f;
 
     // --- big map ----------------------------------------------------------
+    // Fixed on first open for this session. Supported sizes are 1024, 2048 and 4096.
+    int bigMapTextureSize = 4096;
+
     // The points from the wiki dump drawn over the basemap. On by default: they
     // are what makes the map a map rather than a picture, and they are the only
     // way to find a named place without a beacon on it.

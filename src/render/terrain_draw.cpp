@@ -58,14 +58,12 @@ void clampToDisc(float* x, float* y, float radius) {
 
 }  // namespace
 
-void drawTerrain(Painter& painter, float cx, float cy, float radius, double heading,
-                 double playerXCm, double playerYCm, double playerZCm, double surfaceZCm,
-                 float metresPerRadius, const TerrainSnapshot& terrain, const Config& cfg) {
-    if (!terrain.valid || terrain.heights == nullptr) {
-        return;
-    }
-    if (!(radius > 0.0f) || !(metresPerRadius > 0.0f)) {
-        return;
+TerrainCoverage drawTerrain(Painter& painter, float cx, float cy, float radius, double heading,
+                            double playerXCm, double playerYCm, double playerZCm, double surfaceZCm,
+                            float metresPerRadius, const TerrainSnapshot& terrain, const Config& cfg) {
+    TerrainCoverage coverage;
+    if (!terrain.valid || !terrain.heights || !(radius > 0.0f) || !(metresPerRadius > 0.0f)) {
+        return coverage;
     }
 
     // World <-> disc for this frame. scale converts metres to pixels; the
@@ -115,7 +113,9 @@ void drawTerrain(Painter& painter, float cx, float cy, float radius, double head
                 const double worldY = playerYCm + dyMetres * 100.0;
 
                 const float height = terrainHeightAt(terrain, worldX, worldY);
-                if (!std::isnan(height)) {
+                ++coverage.sampled;
+                if (std::isfinite(height)) {
+                    ++coverage.filled;
                     thisDepth = static_cast<float>((surfaceZCm - height) / 100.0);
                     thisBand = depthBand(thisDepth, band);
                     // A block with terrain above the player is a different kind
@@ -189,6 +189,7 @@ void drawTerrain(Painter& painter, float cx, float cy, float radius, double head
             runCeiling = thisCeiling;
         }
     }
+    return coverage;
 }
 
 }  // namespace sn2mm

@@ -2,10 +2,7 @@
 //
 // Three layers, drawn in this order:
 //
-//   1. the basemap, from assets/sn2map.bin - one rectangle per run of equal
-//      palette index, walking the panel in screen blocks. This is the same
-//      merge-the-runs trick terrain_draw.cpp uses, for the same reason: the
-//      alternative is a texture, and the draw path has no texture API;
+//   1. a texture prepared on first open, or merged rectangles as a fallback;
 //   2. the wiki's named points, as dots with a label when the view is close
 //      enough for a label to mean something;
 //   3. the player, the frame and the status line.
@@ -26,7 +23,7 @@
 #include <vector>
 
 #include "render/mapasset.h"
-#include "render/texture.h"
+#include "render/basemap_resources.h"
 #include "ui/basemap.h"
 #include "ui/bearing.h"
 #include "ui/basemapgrid.h"
@@ -384,11 +381,8 @@ int planBasemap(const MapAsset& map, const Panel& panel, double centreX, double 
 // rectangle path - the one this replaced, kept because a machine where
 // RegisterTexture fails should still show a map.
 bool drawBasemapTextured(Painter& p, const Panel& panel, double centreX, double centreY,
-                         double metresPerPixel) {
-    const MapTexture& tex = mapTexture();
-    if (!tex.ready()) {
-        return false;
-    }
+                         double metresPerPixel, std::uint64_t texture) {
+    if (!texture) return false;
 
     const double cmPerPx = metresPerPixel * 100.0;
     const double screenCx = (panel.x0 + panel.x1) * 0.5;
@@ -431,22 +425,28 @@ bool drawBasemapTextured(Painter& p, const Panel& panel, double centreX, double 
     const float v0 = static_cast<float>((kMapMaxY - wy0) / kMapExtentCm);
     const float v1 = static_cast<float>((kMapMaxY - wy1) / kMapExtentCm);
 
-    p.image(tex.id(), x0, y0, x1, y1, u0, v0, u1, v1);
+    p.image(texture, x0, y0, x1, y1, u0, v0, u1, v1);
     return true;
 }
 
 void drawBasemap(Painter& p, const Panel& panel, double centreX, double centreY,
-                 double metresPerPixel) {
-    const MapAsset& map = mapAsset();
-    if (!map.ready()) {
+                 double metresPerPixel, const BasemapSnapshot& view) {
+    if (!view.asset) {
+        const char* message = view.stage == BasemapStage::Unavailable
+                                  ? "底图不可用，请检查 sn2map.bin"
+                                  : "正在加载底图…";
+        const float size = p.baseTextSize() * 1.4f * panel.scale;
+        const float x = (panel.x0 + panel.x1 - p.textCjkWidth(message, size)) * 0.5f;
+        p.textCjk(x, panel.y0 + 36.0f * panel.scale, 0xFFEEE8D0u, message, size);
         return;
     }
 
-    if (drawBasemapTextured(p, panel, centreX, centreY, metresPerPixel)) {
+    const MapAsset& map = *view.asset;
+    if (drawBasemapTextured(p, panel, centreX, centreY, metresPerPixel, view.texture)) {
         static double loggedTexturedMpp = -1.0;
         if (loggedTexturedMpp != metresPerPixel) {
             loggedTexturedMpp = metresPerPixel;
-            const int texels = mapTexture().texels();
+            const int texels = view.texels;
             SN2MM_DEBUG("basemap: %.2f m/px, textured %dx%d (%.2f m per texel)", metresPerPixel,
                         texels, texels,
                         kMapExtentCm / static_cast<double>(texels) / 100.0);
@@ -565,14 +565,8 @@ static double mirroredWikiY(double yCm) {
 }
 
 void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centreY,
-                    double metresPerPixel, const Config& cfg) {
-    if (!cfg.bigMapShowPoints) {
-        return;
-    }
-    const MapAsset& map = mapAsset();
-    if (!map.ready()) {
-        return;
-    }
+                    double metresPerPixel, const Config& cfg, const MapAsset& map) {
+    if (!cfg.bigMapShowPoints) return;
 
     const bool label = metresPerPixel <= kLabelMetresPerPixel;
     const float s = panel.scale;
@@ -1032,6 +1026,7 @@ void bigMapToggle() {
         // that polls the mark keys sees only presses made since the map came up.
         drainMarkKeys();
         SN2MM_INFO("big map opened at %.3f m/px", g_state.metresPerPixel);
+        basemapResources().request(settings().bigMapTextureSize);
     } else {
         g_state.dragging = false;
         SN2MM_INFO("big map closed");
@@ -1175,16 +1170,21 @@ void bigMapDraw(Painter& painter, const PlayerState& player, const MarkerSnapsho
     // ImDrawCmd::VtxOffset; see beginFrame) - and the only way to keep the map
     // under that ceiling is to know which stage spends the budget. Logged on
     // zoom change rather than per frame so the log stays readable.
-    const bool traceStages = g_state.metresPerPixel != g_loggedStageMpp;
+    const auto view = basemapResources().view();
+    static BasemapStage lastStage = BasemapStage::Idle;
+    const bool traceStages = g_state.metresPerPixel != g_loggedStageMpp || view.stage != lastStage;
+    lastStage = view.stage;
     g_loggedStageMpp = g_state.metresPerPixel;
 
-    drawBasemap(painter, panel, centreX, centreY, g_state.metresPerPixel);
+    drawBasemap(painter, panel, centreX, centreY, g_state.metresPerPixel, view);
     const int vtxBasemap = traceStages ? painter.drawListStats().vertices : 0;
 
     drawTrail(painter, panel, player, trail, centreX, centreY, g_state.metresPerPixel, cfg);
     const int vtxTrail = traceStages ? painter.drawListStats().vertices : 0;
 
-    drawWikiPoints(painter, panel, centreX, centreY, g_state.metresPerPixel, cfg);
+    if (view.asset) {
+        drawWikiPoints(painter, panel, centreX, centreY, g_state.metresPerPixel, cfg, *view.asset);
+    }
     const int vtxWiki = traceStages ? painter.drawListStats().vertices : 0;
 
     drawUserMarks(painter, panel, centreX, centreY, g_state.metresPerPixel, cfg);

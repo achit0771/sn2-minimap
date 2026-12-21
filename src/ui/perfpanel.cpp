@@ -5,6 +5,7 @@
 
 #include <cstdio>
 
+#include "render/basemap_resources.h"
 #include "ui/gamewindow.h"
 
 namespace sn2mm {
@@ -51,7 +52,7 @@ void perfPanelDraw(Painter& p, const Config& cfg) {
     // The panel itself costs vertices. If the frame is nearly full, showing the
     // numbers would push it over the 16-bit index limit and tear the frame -
     // the one thing this panel exists to witness.
-    if (p.vertexHeadroom() < 500) {
+    if (p.vertexHeadroom() < 1024) {
         return;
     }
 
@@ -65,7 +66,8 @@ void perfPanelDraw(Painter& p, const Config& cfg) {
     const Painter::DrawListStats st = p.drawListStats();
     const float fps = (g_intervalMs > 0.0f) ? 1000.0f / g_intervalMs : 0.0f;
 
-    char lines[3][128];
+    constexpr int kLines = 4;
+    char lines[kLines][128]{};
     std::snprintf(lines[0], sizeof(lines[0]), "perf  draw %.3f ms  frame %.2f ms  %.0f fps",
                   static_cast<double>(g_frameMs), static_cast<double>(g_intervalMs),
                   static_cast<double>(fps));
@@ -73,7 +75,21 @@ void perfPanelDraw(Painter& p, const Config& cfg) {
                   st.indices, st.commands, p.vertexHeadroom());
     std::snprintf(lines[2], sizeof(lines[2]), "ui scale %.2f  %s  (F3)", static_cast<double>(s),
                   cfg.uiScale > 0.0f ? "locked" : "auto");
-    constexpr int kLines = 3;
+    const auto view = basemapResources().view();
+    if (view.stage == BasemapStage::Textured) {
+        const auto bytes = 4ULL * view.texels * view.texels;
+        std::snprintf(lines[3], sizeof(lines[3]), "map  %d px  BGRA %.1f MiB  CPU mips 0",
+                      view.texels, static_cast<double>(bytes) / 1048576.0);
+    } else if (view.stage == BasemapStage::Rectangles) {
+        std::snprintf(lines[3], sizeof(lines[3]), "map  rectangles  CPU mips %.2f MiB",
+                      static_cast<double>(view.asset->pixelBytes()) / 1048576.0);
+    } else {
+        const char* status = view.stage == BasemapStage::Idle ? "idle"
+                             : view.stage == BasemapStage::Unavailable ? "unavailable"
+                             : view.stage == BasemapStage::Uploading ? "uploading"
+                                                                    : "loading";
+        std::snprintf(lines[3], sizeof(lines[3]), "map  %s", status);
+    }
 
     float maxW = 0.0f;
     for (int i = 0; i < kLines; ++i) {

@@ -35,6 +35,7 @@ add_library(sn2minimap SHARED
     src/render/terrain_draw.cpp
     src/render/mapasset.cpp
     src/render/texture.cpp
+    src/render/basemap_resources.cpp
     src/ui/bigmap.cpp
     src/ui/minimap.cpp
     src/ui/perfpanel.cpp
@@ -118,6 +119,15 @@ target_include_directories(test_terrainfill PRIVATE src)
 target_link_options(test_terrainfill PRIVATE -static -static-libgcc -static-libstdc++)
 add_test(NAME terrainfill COMMAND test_terrainfill)
 
+# Same TerrainSampler tick and publication code as the DLL, with only the two
+# engine-facing discovery and sampling functions replaced by a synthetic world.
+add_executable(test_terrain_streaming tools/test_terrain_streaming.cpp src/game/terrain.cpp
+    src/util/log.cpp src/util/symbols.cpp)
+target_include_directories(test_terrain_streaming PRIVATE src sdk/include)
+target_compile_definitions(test_terrain_streaming PRIVATE SN2MM_TEST_TERRAIN WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_options(test_terrain_streaming PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME terrain_streaming COMMAND test_terrain_streaming)
+
 # --- map asset test --------------------------------------------------------
 # assets/sn2map.bin is written by tools/bake_map.py and read by
 # src/render/mapasset.cpp: two programs, two languages, one file format. Nothing
@@ -130,6 +140,16 @@ target_compile_definitions(test_mapasset PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _W
 target_link_libraries(test_mapasset PRIVATE cabinet)
 target_link_options(test_mapasset PRIVATE -static -static-libgcc -static-libstdc++)
 add_test(NAME mapasset COMMAND test_mapasset ${CMAKE_CURRENT_SOURCE_DIR}/assets/sn2map.bin)
+
+# Exercise the real background decoder with a stand-in for the engine upload.
+add_executable(test_basemap_resources tools/test_basemap_resources.cpp
+    src/render/basemap_resources.cpp src/render/mapasset.cpp src/util/log.cpp)
+target_include_directories(test_basemap_resources PRIVATE src sdk/include)
+target_compile_definitions(test_basemap_resources PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+target_link_libraries(test_basemap_resources PRIVATE cabinet)
+target_link_options(test_basemap_resources PRIVATE -static -static-libgcc -static-libstdc++)
+add_test(NAME basemap_resources
+    COMMAND test_basemap_resources ${CMAKE_CURRENT_SOURCE_DIR}/assets/sn2map.bin)
 
 # --- basemap merge test ----------------------------------------------------
 # The fullscreen map covers the panel with merged rectangles, and the merge is

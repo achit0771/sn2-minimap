@@ -143,7 +143,7 @@ int main(int argc, char** argv) {
         wide[i] = static_cast<wchar_t>(path[i]);
     }
 
-    sn2mm::MapAsset& map = sn2mm::mapAsset();
+    sn2mm::MapAsset map;
     if (!map.initAt(wide)) {
         std::printf("FAIL cannot load %s\n", path);
         return 1;

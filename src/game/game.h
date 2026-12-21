@@ -43,6 +43,7 @@ public:
     const PlayerState& player() const { return snapshot_; }
 
     bool haveWorld() const { return world_ != nullptr; }
+    bool exiting() const { return exitFlag_ && *exitFlag_; }
 
     // The live world pointer, or null outside a level. The marker scanner needs
     // it as the world context for GetAllActorsOfClass; it is the same pointer

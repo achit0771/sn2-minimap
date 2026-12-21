@@ -66,6 +66,20 @@ void testFutilityPathStillWorks() {
     checkTrue("a futility stop at ring zero restarts", terrainFillRestart(true, true, 0));
 }
 
+void testLateStreaming() {
+    sn2mm::TerrainRetry retry;
+    checkTrue("do not interrupt a busy walk", !retry.due(5000, false, true));
+    checkTrue("empty centre starts a cooldown", !retry.due(6000, true, true));
+    for (int t = 6001; t < 7000; ++t) {
+        checkTrue("bounded retry rate", !retry.due(t, true, true));
+    }
+    checkTrue("stationary player retries a missed centre", retry.due(7000, true, true));
+    checkTrue("still missing has another cooldown", !retry.due(7400, true, true));
+    checkTrue("late streaming can recover", retry.due(8100, true, true));
+    checkTrue("valid centre stays cached", !retry.due(10000, true, false));
+    checkTrue("new missing area has a fresh cooldown", !retry.due(11000, true, true));
+}
+
 void testStandingStillNeverRestarts() {
     // Restarting without moving would re-walk the same window forever: the tag
     // comparison makes it cheap, not free, and it would starve the budget that
@@ -83,6 +97,7 @@ int main() {
     testWalkInProgressKeepsGoing();
     testFutilityPathStillWorks();
     testStandingStillNeverRestarts();
+    testLateStreaming();
     if (g_failures == 0) {
         std::printf("PASS: terrain fill restarts\n");
         return 0;

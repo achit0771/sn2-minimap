@@ -101,6 +101,7 @@ int main() {
         }
         checkFloat("a fresh template reloads cleanly", live.size, defaults.size, 1e-4f);
         check("a fresh template keeps the disc visible at startup", live.visible);
+        check("default basemap stays full resolution", live.bigMapTextureSize == 4096);
         checkFloat("a fresh template keeps the zoom", live.rangeMetres(),
                    defaults.rangeMetres(), 1e-4f);
     }
@@ -111,6 +112,7 @@ int main() {
             "{\n"
             "  // a hand edit\n"
             "  \"size\": 300,\n"
+            "  \"bigMapTextureSize\": 2048,\n"
             "  \"margin\": 40,\n"
             "  \"opacity\": 0.5,\n"
             "  \"zoomMetres\": 250,\n"
@@ -138,6 +140,7 @@ int main() {
         checkFloat("opacity applied", live.opacity, 0.5f, 0.01f);
         checkFloat("zoomMetres snapped to 250", live.rangeMetres(), 250.0f, 0.01f);
         check("showGrid applied", !live.showGrid);
+        check("reduced basemap size applied", live.bigMapTextureSize == 2048);
         check("colPlayer applied", live.colPlayer == 0xFF0000FFu);
         checkFloat("readoutGap applied", live.readoutGap, 12.0f, 0.01f);
         // Keys absent from the edit keep what they had - the whole point of
@@ -148,7 +151,7 @@ int main() {
 
     // --- a key deleted mid-session keeps its current value -----------------
     {
-        static const char kTrimmed[] = "{\n  \"size\": 260\n}\n";
+        static const char kTrimmed[] = "{\n  \"size\": 260,\n  \"bigMapTextureSize\": 1234\n}\n";
         check("trimmed edit is written", writeFile(path, kTrimmed));
         Sleep(50);
         check("trimmed edit is picked up",
@@ -158,6 +161,7 @@ int main() {
                       return live.size > 259.0f && live.size < 261.0f;
                   },
                   3000));
+        check("invalid texture size ignored", live.bigMapTextureSize == 2048);
         checkFloat("margin keeps its previous value", live.margin, 40.0f, 0.01f);
         checkFloat("zoom keeps its previous value", live.rangeMetres(), 250.0f, 0.01f);
     }
