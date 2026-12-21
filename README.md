@@ -1,18 +1,16 @@
 # SN2 Minimap
 
+**[下载 v0.5.0 正式版](https://github.com/achit0771/sn2-minimap/releases/download/v0.5.0/sn2-minimap-0.5.0.zip)** · [更新说明](https://github.com/achit0771/sn2-minimap/releases/tag/v0.5.0) · [安装方法](#安装) · [验证记录](https://github.com/achit0771/sn2-minimap/blob/v0.5.0/VALIDATION.md)
+
 Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度色带、玩家朝向、
 信标/载具/基地，以及三行坐标读数；按 `M` 打开全屏大地图（south-up 南向上、可平移缩放、
-叠着 wiki 的地点）。配置存在 JSON 里、改完即生效。
+叠着 wiki 的地点）。多数设置可通过 JSON 热重载。
 
 支持 **experimental 分支 CL-142521**（2026-12-08 构建；`version.json` 里
 `build_server_label` 是 `335_TEST_RELEASE02DEV_CL-142521_B-138`，`config = Test`）。
 `src/offsets.h` 里的 RVA 是按这一版重新生成的，换构建要重跑 `tools/gen_offsets.py`。
 
-挂钩前的校验只比对入口的**操作码前缀**，不比 `lea r13,[rip+disp32]` 的位移 ——
-那个位移随镜像布局变化（141370 → 142521 就从 `0x07BF0D83` 变成 `0x07BF4D43`），
-按全宽比会误判成「不支持的构建」而拒绝加载。
-
-## v0.5.0-alpha.1 测试版
+## v0.5.0 正式版
 
 第一次按 `M` 才读取底图。准备期间面板提示“正在加载底图”，地点和底图就绪后一起出现。
 成功上传后释放插件的调色板像素和上传缓冲，保留 Wiki 地点。关闭大地图后，
@@ -36,11 +34,12 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
 遇到黑盘可查看 `sn2minimap.log` 中的 `terrainLayer` 和 `filledBlocks`。
 `empty` 表示圆盘内尚无有效高度，`disabled` 表示配置关闭地形，`transparent`
 表示透明度为零。`filledBlocks` 记录有有效高度的格数及圆盘内总格数。
-仍需在受影响的联机客户端确认恢复效果。
+若旧配置中有 `"showTerrain": false`，请改为 `true` 并保存以显示地形。
+静止恢复已通过模拟测试，受影响的联机客户端仍需实测。
 
 ## 版本
 
-发行 tag 对应 [PLAN.md](PLAN.md) §5 的功能分层，**不对应代码里曾经写过的数字**。
+本轮重建从 **v0.5.0** 开始正式发布。v0.4.3 仅作为历史预发布版本保留，供排查小地图黑盘时对照。
 
 | tag | 内容 | 发行形态 |
 |---|---|---|
@@ -55,14 +54,15 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
 | `v0.3.4` | 上面 + 大地图标记点放大到 8 px、大地图地点名与坐标点管理列表字号 1.7×；新增 `L` 坐标点管理列表（查看/选中/删除/二次确认清空）；修掉字号放大导致的顶点溢出花屏 | 源码 + zip 二进制 |
 | `v0.4.0` | 上面 + **DPI 适配**（圆盘、大地图、标签、标记列表与点击/拖拽阈值按窗口 DPI 缩放，可用 `uiScale` 钉住）；**性能面板**（`F3` 开关，显示绘制耗时、帧间隔、顶点/索引/cmd 与剩余顶点余量、当前缩放） | 源码 + zip 二进制 |
 | `v0.4.1` | 上面 + **大地图 wiki 点位 Y 镜像**（随底图 south-up 一起翻，只镜像 wiki 点位、不动用户标记/玩家箭头/点击）；**小地图独立倍率** `minimapScale`（默认 1.25 → 400 px，不再跟随 DPI，全屏地图与性能面板仍是 `uiScale`）；**主界面/未进世界时隐藏小地图**（不绘制、也不吞该区域点击，进世界后自动恢复） | 源码 + zip 二进制 |
+| [`v0.4.3`](https://github.com/achit0771/sn2-minimap/releases/tag/v0.4.3) | 默认启用地形并保留小地图诊断日志 | 预发布，非正式版本 |
+| [`v0.5.0`](https://github.com/achit0771/sn2-minimap/releases/tag/v0.5.0) | 按需加载底图、三档画质、静止时减少地形遍历、补采空白地形、F3 资源状态 | 正式版，提供安装包 |
 
 `v0.3`（导航增强）**已全部完成**：方位角/距离读数、路径回溯（5 分钟窗口，圆盘与大地图都画）、
 多人队友显示（默认关闭，`showTeammates`）、头顶警示（`§4.5`）。
 `v0.4`（打磨）完成了 **DPI 适配** 与 **性能面板**两项，其余（图标风格统一、色盲友好配色、
 版本检测降级）未做；**双语**一项已以「界面中文化」的形式落地（见下）。
 
-> 早期曾发过 `v0.4.0` / `v0.5.0` / `v0.6.0` 三个 tag，是照 `mod.json` 里的数字直接起的名，
-> 没对照 §5 的完成度，与功能分层对不上。**2026-12-13 已全部删除并重编号**为上表。
+早期标签曾在 2026-12-13 重新编号，历史说明见 [PLAN.md](PLAN.md) 的「版本与发行」一节。
 
 更早的 `3b0e756`~`543bac4`（2026-12-08~09）是 **`tbs.dll` 代理模式**，已废弃：
 它自带 MinHook、要放游戏根目录、和 SN2Loader 的 `dwmapi.dll` 劫持位冲突。
@@ -81,7 +81,7 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
   所以中文由 mod 自己用 GDI 在运行时栅格化（`src/render/cjkfont.h`），
   每个汉字转成若干矩形填充。纯 ASCII 的字符串仍然走游戏原生字体，更清晰也更省顶点。
   16 方位缩写（N / NNE / ENE …）保留英文，那是罗盘记号
-- **路径回溯**：默认保留最近 5 分钟的位置，圆盘和大地图都画（`trailWindowMs`）
+- **路径回溯**：默认保留最近 5 分钟的位置，圆盘和大地图都画（`trailMinutes`）
 - **多人队友显示**：`showTeammates` 打开后，其他玩家角色按 `队友` 色标在图上（默认关闭，单人局没有东西可画）
 - `M` 打开全屏大地图，`Shift+M` 显示/隐藏圆盘，`N` 切圆盘缩放档（80 / 150 / 250 / 400 m），
   配置文件可改颜色、透明度、开关
@@ -162,7 +162,7 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
 和大地图标记相关的三个键：`bigMapShowUserMarks`（画不画自己的标记）、
 `bigMapMarkHitPx`（点中标记的半径，像素，默认 12）、
 `marksSaveId`（钉住存档 id，空字符串 = 自动探测）。点的大小是常量（`kUserMarkDotPx = 8`），
-不跟距离缩放：这张图只有一个缩放档，而标记是一个地点，不是一个接触目标。
+不跟距离缩放：平移或缩放大地图时，标记仍保持相同的屏幕尺寸。
 大地图地点名与坐标点管理列表的字号是 1.7× 基准（约 22 px，对齐右下角「实验性版本」）。
 字放大后 CJK 文本的顶点成本按面积涨（700 × 1.7² ≈ 2023 顶点/标签），而整帧共用
 65535 的 16 位索引上限、大图之后游戏 HUD 还要占约 14k–16k，所以标签按剩余预算逐条
@@ -209,7 +209,9 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
     dwmapi.dll         <- SN2Loader，不是本模组
 ```
 
-然后把本模组放进加载器的 `mods` 目录：
+退出游戏，下载上方的 `sn2-minimap-0.5.0.zip`，解压到 `mods\sn2-minimap\` 目录。
+升级时直接覆盖压缩包内的同名文件，保留已有的 `sn2minimap.json` 和 `markers_*.json`。
+解压后，`mod.json` 和 DLL 应位于同一层。
 
 ```
     mods\sn2-minimap\
@@ -218,7 +220,7 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
         sn2map.bin         <- 大地图底图，4.8 MB
 ```
 
-双击 `deploy.bat`，或者：
+从源码构建时，可以双击 `deploy.bat`，也可以运行以下命令。
 
 ```
 python tools\deploy.py
@@ -233,7 +235,7 @@ python tools\deploy.py
 游戏还开着的时候脚本会拒绝执行 —— 插件 DLL 被加载器映射着，覆盖要么失败，要么
 更糟：写进一个仍被映射的文件，游戏在下次缺页时才崩，而不是在复制时崩。
 
-启动游戏，**右上角**应该出现圆盘。加载器自己会让控制台（默认 `~` 键）可用。
+进入存档后，**右上角**应该出现圆盘。主菜单默认隐藏小地图。加载器自己会让控制台（默认 `~` 键）可用。
 
 日志有两份：
 
@@ -287,7 +289,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-共 14 项，包括 `terrain_streaming`（延迟加载、静止与切换世界）、 `basemap_resources`（异步解码、三档画质、纹理复用、释放和失败回退）、
+共 14 项，包括 `terrain_streaming`（延迟加载、静止与切换世界）、`basemap_resources`（异步解码、三档画质、纹理复用、释放和失败回退）、
 `geom`（圆盘变换）、`json`（设置解析）、`configfile`（首次运行写出的模板真的
 能被自己的解析器读回来）、`palette`（深度色带：每档颜色互不相同、越深越暗）、
 `mapasset`（C++ 读回 python 烤出来的 `sn2map.bin`，两种语言一个文件格式，
@@ -427,20 +429,12 @@ tools/
   scratch/           一次性探针（已被 .gitignore，NOTES 里按名字引用）
 ```
 
-### 推不上去的时候
+### 维护与发布
 
-这台机器上 `git push` 会失败：`github.com:443` 连接被重置或 21 秒超时，而 `api.github.com` 和 `codeload.github.com` 正常。用 `tools/push_via_api.py` 走 Git Data API 代替。它把同一个提交在服务端重建 —— 同一个 base tree、同一批 blob、同样的作者/提交者与时间戳。保证的是**树逐字节一致**：每个 blob 都按内容哈希核过，拼出来的 tree 也会跟本地比对，对不上就拒绝移动 ref。
-
-commit 的 SHA 是另一回事，故意不比对 —— GitHub 落库时会重写提交对象（规范化提交信息、去掉末尾换行），同样的内容回来就是另一个 id。所以远端和本地按 SHA 分叉、按文件内容完全一致，父提交要指远端 ref 而不是本地那个（本地父提交在服务端不存在，只有它的孪生）。
-
-token 从 `GITHUB_TOKEN` 读，没设就退回 git credential helper。本机的 helper 是裸 `manager` 而不是可执行路径，脚本认不出来，所以实际用法是：
-
-```
-export GITHUB_TOKEN=$("C:/Program Files/GitHub CLI/gh.exe" auth token)
-python tools/push_via_api.py achit0771/sn2-minimap <commit>
-```
-
-发布一个版本是三件事：`python tools/release_zip.py` 打包、`POST /git/tags` + `POST /git/refs` 打 tag、`POST /releases` 建 release 再往 `upload_url` 传 zip。传中文正文有个坑：curl 的 `-d` 会把参数按本地代码页编坏，要写成 UTF-8 文件再用 `--data-binary @file`。
+每轮工作完成时同步更新本地与 GitHub 的 `README.md`，核对功能、配置、安装说明、验证结果与已知限制。
+正式发布从 `v0.5.0` 起递增版本号。打包前运行 `ctest --test-dir build --output-on-failure`，
+再用 `python tools/release_zip.py` 生成安装包。核对 `mod.json`、Git 标签、Release 名称和附件版本一致，
+并确认压缩包内的 README 与该标签下的文件一致。
 
 ## 已知限制
 
@@ -494,7 +488,7 @@ python tools/push_via_api.py achit0771/sn2-minimap <commit>
 - **底图依赖 `cabinet.dll`**。MSZIP 只有 Windows 自己的压缩 API 能解（`zlib` 不行，
   见 NOTES.md），所以 DLL 多了一个系统库依赖 —— 它在每个 Windows 上都有，但这也
   意味着底图格式换不得。
-- **只支持这一个构建**。别的版本会在前导码校验处拒绝启动，不会崩。
+- **仅支持 experimental CL-142521**。游戏更新后需重新核对兼容性，其他构建可能无法加载或出现崩溃。
 - **和 SN2LAN 不再互相提防**。SN2LAN 也已经是加载器插件（`mods/sn2-lan/`），
   DLL 槽位由加载器统一持有，两边不再抢 `dwmapi.dll` 也不用各自规避 hook 点。
 

@@ -1,4 +1,4 @@
-# SN2 Minimap v0.5.0-alpha.1 验证记录
+# SN2 Minimap v0.5.0 验证记录
 
 基线为 `71e2b06`（v0.4.3），测试环境为 Windows x64、MinGW GCC 16.2、Release、SN2Loader 0.1.0、游戏 Test CL-142521，窗口 2560 × 1600。
 
