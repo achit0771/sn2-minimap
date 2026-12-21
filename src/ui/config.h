@@ -134,10 +134,10 @@ struct Config {
     bool showHeading = true;
 
     // --- terrain --------------------------------------------------------
-    // The sea floor under the disc, shaded by depth. Off by default for one
-    // release: the sampler reads the live landscape on the game thread, and a
-    // player who just wants the radar should not pay for it.
-    bool showTerrain = false;
+    // The sea floor under the disc, shaded by depth. On by default:
+    // a dark disc with no terrain reads as a rendering bug; the sampler is
+    // game-thread only and cached.
+    bool showTerrain = true;
     // Alpha of the terrain fill. The disc background is already 0xD0; a fully
     // opaque terrain would hide the grid and rings drawn under it, so the fill
     // is translucent enough to keep them legible.
