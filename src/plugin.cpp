@@ -26,6 +26,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
 
 #include "game/game.h"
 #include "game/markers.h"
@@ -232,6 +233,63 @@ void worldTickCallback(void* world, int tickType, float deltaSeconds, void* user
     }
 }
 
+// Diagnostic for "the minimap is not showing" reports. One line whenever the
+// state changes, plus a five-second heartbeat while it is unchanged, so a log
+// alone can tell a hidden disc from a drawn one (with the vertex delta, the
+// layout rectangle and the client size). Runs on the render thread, where the
+// config, the painter and the snapshots all live.
+void minimapDiagnostic(int vtxBefore, int vtxAfter, const MarkerSnapshot& markers,
+                       const TerrainSnapshot& terrain, bool bigMapOpen) {
+    const Config& cfg = settings();
+    const PlayerState& player = g_reader.player();
+    const Painter::DrawListStats stats = g_painter.drawListStats();
+
+    float cx = 0.0f;
+    float cy = 0.0f;
+    float r = 0.0f;
+    const bool haveGeometry = minimapDiscGeometry(g_painter, cfg, &cx, &cy, &r);
+
+    const char* state = "drawn";
+    if (bigMapOpen) {
+        state = "skipped:big-map-open";
+    } else if (!g_painter.ready()) {
+        state = "hidden:painter-not-ready";
+    } else if (!cfg.visible) {
+        state = "hidden:visible-off";
+    } else if (!player.valid) {
+        state = "hidden:player-invalid";
+    }
+
+    char key[192];
+    std::snprintf(key, sizeof(key), "%s|%d|%d|%d|%d|%d|%d", state, static_cast<int>(cx),
+                  static_cast<int>(cy), static_cast<int>(r), markers.count,
+                  static_cast<int>(g_painter.width()), static_cast<int>(g_painter.height()));
+    static char lastKey[192] = "";
+    static ULONGLONG lastBeat = 0;
+    const ULONGLONG now = GetTickCount64();
+    const bool changed = std::strcmp(key, lastKey) != 0;
+    if (!changed && now - lastBeat < 5000) {
+        return;
+    }
+    std::strncpy(lastKey, key, sizeof(lastKey) - 1);
+    lastKey[sizeof(lastKey) - 1] = '\0';
+    lastBeat = now;
+
+    const int delta = (vtxBefore >= 0 && vtxAfter >= 0) ? (vtxAfter - vtxBefore) : -1;
+    SN2MM_INFO("minimap diag: state=%s vtx %d -> %d (delta %d) total=%d; ready=%d visible=%d "
+               "playerValid=%d pos=(%.1f,%.1f,%.1f)m heading=%.1f; geometry=%d cx=%.1f cy=%.1f "
+               "r=%.1f scale=%.2f; client=%.0fx%.0f fromWindow=%d; zoom=%.0fm showTerrain=%d "
+               "terrainValid=%d markers=%d; bigMap=%d; cfg size=%.0f margin=%.0f zoomStop=%d",
+               state, vtxBefore, vtxAfter, delta, stats.vertices, g_painter.ready() ? 1 : 0,
+               cfg.visible ? 1 : 0, player.valid ? 1 : 0, player.location.X / 100.0,
+               player.location.Y / 100.0, player.location.Z / 100.0,
+               player.heading * 57.29577951308232, haveGeometry ? 1 : 0, cx, cy, r,
+               cfg.minimapScale, g_painter.width(), g_painter.height(),
+               g_painter.haveClientSize() ? 1 : 0, cfg.rangeMetres(), cfg.showTerrain ? 1 : 0,
+               terrain.valid ? 1 : 0, markers.count, bigMapOpen ? 1 : 0, cfg.size, cfg.margin,
+               cfg.zoomStop);
+}
+
 // The render thread. The loader calls this immediately before ImGui::Render, so
 // everything appended to the draw list is turned into vertices this frame.
 //
@@ -302,6 +360,7 @@ void drawCallback(void* drawList, void* io, void* user) {
             bigMapMarkKeys();
         }
         bigMapDraw(g_painter, g_reader.player(), markers, trail, settings());
+        minimapDiagnostic(-1, -1, markers, terrain, true);
 
         // One line every 30 frames while the panel is up. The basemap is drawn
         // in one unbounded batch, and the only way to tell "the merge is
@@ -316,7 +375,9 @@ void drawCallback(void* drawList, void* io, void* user) {
                        st.indices, st.commands, st.currentIdx, st.flags);
         }
     } else {
+        const int vtxBefore = g_painter.drawListStats().vertices;
         minimapDraw(g_painter, g_reader.player(), markers, terrain, trail, settings());
+        minimapDiagnostic(vtxBefore, g_painter.drawListStats().vertices, markers, terrain, false);
     }
     // After the painter has a size, because the disc's centre and radius come
     // from it - a click handler that ran before this would use last frame's
