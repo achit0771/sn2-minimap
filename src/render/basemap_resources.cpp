@@ -5,6 +5,7 @@
 #include <cstring>
 #include <new>
 
+#include "render/basemap_size.h"
 #include "util/log.h"
 
 namespace sn2mm {
@@ -27,7 +28,7 @@ void BasemapResources::request(int maxTexels, const wchar_t* path) {
     auto idle = BasemapStage::Idle;
     if (!stage_.compare_exchange_strong(idle, BasemapStage::Preparing)) return;
 
-    maxTexels_ = maxTexels == 1024 || maxTexels == 2048 ? maxTexels : 4096;
+    maxTexels_ = isBasemapTextureSize(maxTexels) ? maxTexels : kDefaultBasemapTexels;
     if (path) path_ = path;
     SN2MM_INFO("basemap: first open, preparing up to %d px", maxTexels_);
 

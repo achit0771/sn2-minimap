@@ -4,6 +4,8 @@
 
 #include <cstdint>
 
+#include "render/basemap_size.h"
+
 namespace sn2mm {
 
 // Zoom stops, in metres from the centre to the rim. These are the values the
@@ -209,7 +211,7 @@ struct Config {
 
     // --- big map ----------------------------------------------------------
     // Fixed on first open for this session. Supported sizes are 1024, 2048 and 4096.
-    int bigMapTextureSize = 4096;
+    int bigMapTextureSize = kDefaultBasemapTexels;
 
     // The points from the wiki dump drawn over the basemap. On by default: they
     // are what makes the map a map rather than a picture, and they are the only

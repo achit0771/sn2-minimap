@@ -232,7 +232,7 @@ void applyDocument(const JsonObject& obj, Config* cfg, bool isReload) {
     // bigMapMaxLabels) were writable in the file and silently ignored on read -
     // a key in kKnownKeys is only "known" in the sense of not being warned about.
     if (const auto* v = obj.find("bigMapTextureSize"); v && v->type == JsonType::Number) {
-        if (v->number == 1024 || v->number == 2048 || v->number == 4096) {
+        if (isBasemapTextureSize(v->number)) {
             cfg->bigMapTextureSize = static_cast<int>(v->number);
         } else {
             SN2MM_WARN("settings: bigMapTextureSize must be 1024, 2048 or 4096");

@@ -1,6 +1,6 @@
 # SN2 Minimap
 
-**[下载 v0.5.0 正式版](https://github.com/achit0771/sn2-minimap/releases/download/v0.5.0/sn2-minimap-0.5.0.zip)** · [更新说明](https://github.com/achit0771/sn2-minimap/releases/tag/v0.5.0) · [安装方法](#安装) · [验证记录](https://github.com/achit0771/sn2-minimap/blob/v0.5.0/VALIDATION.md)
+**[下载 v0.5.1 正式版](https://github.com/achit0771/sn2-minimap/releases/download/v0.5.1/sn2-minimap-0.5.1.zip)** · [更新说明](https://github.com/achit0771/sn2-minimap/releases/tag/v0.5.1) · [安装方法](#安装) · [验证记录](https://github.com/achit0771/sn2-minimap/blob/v0.5.1/VALIDATION.md)
 
 Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度色带、玩家朝向、
 信标/载具/基地，以及三行坐标读数；按 `M` 打开全屏大地图（south-up 南向上、可平移缩放、
@@ -10,20 +10,22 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
 `build_server_label` 是 `335_TEST_RELEASE02DEV_CL-142521_B-138`，`config = Test`）。
 `src/offsets.h` 里的 RVA 是按这一版重新生成的，换构建要重跑 `tools/gen_offsets.py`。
 
-## v0.5.0 正式版
+## v0.5.1 正式版
 
 第一次按 `M` 才读取底图。准备期间面板提示“正在加载底图”，地点和底图就绪后一起出现。
 成功上传后释放插件的调色板像素和上传缓冲，保留 Wiki 地点。关闭大地图后，
 引擎纹理留在本次游戏会话中供下次打开复用。仅使用小地图时无需创建这张纹理。
 
-在 `sn2minimap.json` 设置 `"bigMapTextureSize": 2048` 可降低底图分辨率。
-旧配置缺少此项时沿用 4096。首次打开后修改这项需要重启游戏。
+新配置和缺少 `bigMapTextureSize` 的旧配置默认使用 2048。这个分辨率
+将单张底图的 BGRA8 像素量从 64 MiB 降到 16 MiB，减少首次开图时的上传开销。
+已有配置中的有效设置继续生效。可在 `sn2minimap.json` 中设为 4096 获取更清晰的近景，
+或设为 1024 进一步降低内存。首次打开后修改这项需要重启游戏。
 
 | bigMapTextureSize | 每像素约覆盖 | 单张 BGRA8 像素数据 |
 |---|---:|---:|
 | 1024 | 3.2 米 | 4 MiB |
-| 2048 | 1.6 米 | 16 MiB |
-| 4096（默认） | 0.8 米 | 64 MiB |
+| 2048（默认） | 1.6 米 | 16 MiB |
+| 4096 | 0.8 米 | 64 MiB |
 
 按 `F3` 可查看底图状态、纹理像素量和插件保留的索引图大小。
 表中只计算纹理像素。首次打开会临时分配同等大小的上传缓冲，创建纹理仍可能短暂停顿。
@@ -56,6 +58,7 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
 | `v0.4.1` | 上面 + **大地图 wiki 点位 Y 镜像**（随底图 south-up 一起翻，只镜像 wiki 点位、不动用户标记/玩家箭头/点击）；**小地图独立倍率** `minimapScale`（默认 1.25 → 400 px，不再跟随 DPI，全屏地图与性能面板仍是 `uiScale`）；**主界面/未进世界时隐藏小地图**（不绘制、也不吞该区域点击，进世界后自动恢复） | 源码 + zip 二进制 |
 | [`v0.4.3`](https://github.com/achit0771/sn2-minimap/releases/tag/v0.4.3) | 默认启用地形并保留小地图诊断日志 | 预发布，非正式版本 |
 | [`v0.5.0`](https://github.com/achit0771/sn2-minimap/releases/tag/v0.5.0) | 按需加载底图、三档画质、静止时减少地形遍历、补采空白地形、F3 资源状态 | 正式版，提供安装包 |
+| [`v0.5.1`](https://github.com/achit0771/sn2-minimap/releases/tag/v0.5.1) | 默认使用 2048 底图，减少首次上传开销并保留画质配置 | 正式版，提供安装包 |
 
 `v0.3`（导航增强）**已全部完成**：方位角/距离读数、路径回溯（5 分钟窗口，圆盘与大地图都画）、
 多人队友显示（默认关闭，`showTeammates`）、头顶警示（`§4.5`）。
@@ -209,7 +212,7 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
     dwmapi.dll         <- SN2Loader，不是本模组
 ```
 
-退出游戏，下载上方的 `sn2-minimap-0.5.0.zip`，解压到 `mods\sn2-minimap\` 目录。
+退出游戏，下载上方的 `sn2-minimap-0.5.1.zip`，解压到 `mods\sn2-minimap\` 目录。
 升级时直接覆盖压缩包内的同名文件，保留已有的 `sn2minimap.json` 和 `markers_*.json`。
 解压后，`mod.json` 和 DLL 应位于同一层。
 
