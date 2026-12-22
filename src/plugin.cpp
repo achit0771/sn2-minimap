@@ -63,6 +63,8 @@ Painter g_painter;
 GameReader g_reader;
 MarkerScanner g_markers;
 TerrainSampler g_terrain;
+// Settings belong to the render thread. Only the latest radius crosses over.
+std::atomic<int> g_terrainRadius{150};
 TrailStore g_trail;
 
 // The marks belong to a save, and the save can change without the game
@@ -213,7 +215,8 @@ void worldTickCallback(void* world, int tickType, float deltaSeconds, void* user
         // one more: it calls into the landscape components, which must not be
         // touched from the render thread. It samples a bounded slice per tick
         // and keeps its own cache, so passing every tick is right.
-        g_terrain.tick(g_reader.world(), player.location, GetTickCount64());
+        g_terrain.tick(g_reader.world(), player.location, GetTickCount64(),
+                       g_terrainRadius.load(std::memory_order_relaxed));
 
         // The trail records where the player has been. It shares this tick for
         // the same reason the others do - it is the game thread, and the
@@ -347,6 +350,7 @@ void drawCallback(void* drawList, void* io, void* user) {
     // uses it; unchanged revisions leave the positions untouched.
     const bool bigMapOpen = bigMapIsOpen();
     const Config& cfg = settings();
+    g_terrainRadius.store(static_cast<int>(cfg.rangeMetres()), std::memory_order_relaxed);
     static TrailSnapshot trail;
     if (g_reader.player().valid && g_painter.ready() && cfg.showTrail &&
         (bigMapOpen ? cfg.trailOnBigMap : cfg.visible && cfg.trailOnDisc)) {

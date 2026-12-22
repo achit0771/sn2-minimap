@@ -1,5 +1,6 @@
 #include "game/terrain.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -483,7 +484,53 @@ float TerrainSampler::sampleWorld(double xCm, double yCm) {
 
 #endif  // SN2MM_TEST_TERRAIN
 
-void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t nowMs) {
+float TerrainSampler::sampleCell(int64_t gx, int64_t gy) {
+    const float height = sampleWorld((static_cast<double>(gx) + 0.5) * kTerrainCellCm,
+                                     (static_cast<double>(gy) + 0.5) * kTerrainCellCm);
+    ++samples_;
+    if (std::isnan(height)) ++misses_;
+    const int slot = slotOf(gx, gy);
+    cache_[slot] = height;
+    tags_[slot] = tagOf(gx, gy);
+    return height;
+}
+
+// Look in the cache before doing any landscape discovery. Leave the cursor at
+// a hole until the caller has a valid proxy list and can spend a query on it.
+// Include the neighbours used by bilinear interpolation and cell alignment.
+bool TerrainSampler::nextHole(int64_t cx, int64_t cy, int64_t& gx, int64_t& gy) {
+    auto& r = repair_;
+    while (r.ring <= r.radius) {
+        while (r.column < ringCellCount(r.ring)) {
+            int dx, dy;
+            ringCellAt(r.ring, r.column, &dx, &dy);
+            if (dx * dx + dy * dy <= r.radius * r.radius) {
+                gx = cx + dx;
+                gy = cy + dy;
+                const int slot = slotOf(gx, gy);
+                if (tags_[slot] != tagOf(gx, gy) || std::isnan(cache_[slot])) return true;
+            }
+            ++r.column;
+        }
+        ++r.ring;
+        r.column = 0;
+    }
+    return false;
+}
+
+void TerrainSampler::finishRepair(uint64_t nowMs, int radiusMetres) {
+    if (repair_.recovered > 0) {
+        SN2MM_INFO("terrain repair: radius=%dm recovered=%d/%d", radiusMetres, repair_.recovered,
+                   repair_.probes);
+    }
+    const int radius = repair_.radius;
+    repair_ = {};
+    repair_.radius = radius;
+    repair_.dueMs = nowMs + 1000;
+}
+
+void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t nowMs,
+                          int radiusMetres) {
     if (!ready_ || world == nullptr) {
         return;
     }
@@ -503,6 +550,8 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
         // fictitious sea-level sample there or preserve a previous world.
         cache_[0] = std::nanf("");
         retry_ = {};
+        repair_ = {};
+        haveHeights_ = false;
         classCache_ = {};
         budget_ = 64;
         lastPublishMs_ = 0;
@@ -544,10 +593,24 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
     bool recovered = false;
     const bool retryCentre = retry_.due(nowMs, stopped && !moved, missingCentre);
 
-    // Once the ring walk has stopped, there are no engine queries until
-    // movement or a scheduled retry. Skip discovery entirely on these ticks.
-    // Never reuse an actor pointer on a tick that does need to sample.
-    if (stopped && !moved && !retryCentre) {
+    // The original walk populates the wider cache. Its early stop and its
+    // cached NaNs must never suppress a later pass over the visible area.
+    const int cellsToRim = static_cast<int>(std::ceil(radiusMetres * 100.0 / kTerrainCellCm));
+    const int radius = std::clamp(cellsToRim + 3, 1, kTerrainHalf - 1);
+    auto& r = repair_;
+    if (r.radius != radius) {
+        r = {};
+        r.radius = radius;
+        r.dueMs = changedWorld ? nowMs + 1000 : nowMs;
+    }
+    int64_t holeX = 0, holeY = 0;
+    bool repairDue = false;
+    if (haveHeights_ && nowMs >= r.dueMs && nowMs >= nextDiscoveryMs_) {
+        repairDue = nextHole(playerCellX, playerCellY, holeX, holeY);
+        if (!repairDue) finishRepair(nowMs, radiusMetres);
+    }
+
+    if (stopped && !moved && !retryCentre && !repairDue) {
         if (nowMs - lastPublishMs_ >= 1000 && pendingPublish_) {
             publish(playerCellX, playerCellY);
             lastPublishMs_ = nowMs;
@@ -567,17 +630,24 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
         SN2MM_INFO("terrain: %d proxy groups, cell %.0f m, grid %dx%d", groupCount_,
                    kTerrainCellCm / 100.0, kTerrainCells, kTerrainCells);
     }
+    LARGE_INTEGER sliceStart;
+    QueryPerformanceCounter(&sliceStart);
+    int spent = 0;
     if (retryCentre) {
-        const float height = sampleWorld((static_cast<double>(playerCellX) + 0.5) * kTerrainCellCm,
-                                         (static_cast<double>(playerCellY) + 0.5) * kTerrainCellCm);
-        ++samples_;
-        if (std::isnan(height)) {
-            ++misses_;
-        } else {
-            cache_[centre] = height;
-            tags_[centre] = centreTag;
-            recovered = true;
+        ++spent;
+        recovered = std::isfinite(sampleCell(playerCellX, playerCellY));
+        if (recovered) {
             SN2MM_INFO("terrain: centre recovered after streaming, resuming fill");
+        } else if (!haveHeights_ && (++r.edgeProbe % 2 == 0) && elapsedUs(sliceStart) < 1000.0) {
+            // An empty disc may start at a gap in the landscape. Occasionally
+            // look away from the centre so a loaded sector can start a pass.
+            const int probe = r.edgeProbe / 2 - 1;
+            const int distance = std::max(1, cellsToRim / (probe % 8 < 4 ? 2 : 1));
+            const int dx[] = {1, 0, -1, 0};
+            const int dy[] = {0, 1, 0, -1};
+            ++spent;
+            recovered = std::isfinite(sampleCell(playerCellX + dx[probe % 4] * distance,
+                                                 playerCellY + dy[probe % 4] * distance));
         }
     }
     if (terrainFillRestart(moved || recovered, fillExhausted_, windowHalf_)) {
@@ -588,14 +658,37 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
         ringMissed_ = 0;
     }
 
-    // Fill. Ring order, nearest first, resuming where the previous tick stopped.
-    // The budget is a call count: measurement showed a call is cheap (the probe's
-    // 349 us was thread creation, not the query), and the adaptive walk below
-    // trims it if a build ever makes it expensive.
+    // Keep time for the ordinary fill while moving. Check the clock after
+    // every retry because one miss can query every loaded proxy.
+    bool repaired = false;
+    if (repairDue) {
+        const int limit = std::min(256, (moved || !stopped) ? budget_ / 2 : budget_);
+        const int before = r.recovered;
+        int misses = 0;
+        while (spent < limit && elapsedUs(sliceStart) < 1000.0) {
+            ++spent;
+            ++r.probes;
+            if (std::isfinite(sampleCell(holeX, holeY))) {
+                ++r.recovered;
+                misses = 0;
+            } else {
+                ++misses;
+            }
+            ++r.column;
+            if (misses >= 64 || !nextHole(playerCellX, playerCellY, holeX, holeY)) break;
+        }
+        repaired = r.recovered > before;
+        if (r.ring > r.radius) {
+            finishRepair(nowMs, radiusMetres);
+        } else if (misses > 0 && !repaired) {
+            // A run of expensive misses should not trigger proxy discovery on
+            // every frame. Continue at the next hole, even if this ring is empty.
+            r.dueMs = nowMs + (misses >= 64 ? 100 : 30);
+        }
+    }
+
     const int maxRing = kTerrainHalf - 1;
-    LARGE_INTEGER sliceStart;
-    QueryPerformanceCounter(&sliceStart);
-    int spent = 0;
+    const int beforeFill = spent;
     while (spent < budget_) {
         if (windowHalf_ > maxRing || fillExhausted_) {
             break;  // grid full, or nothing further out to sample
@@ -611,7 +704,7 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
             if (ring > 0 && ringProbed_ > 0 && ringMissed_ * 10 >= ringProbed_ * 9) {
                 fillExhausted_ = true;
                 SN2MM_INFO("terrain fill stopped at ring %d: %d of %d cells had no "
-                           "landscape, nothing further out is loaded",
+                           "landscape on this pass",
                            ring, ringMissed_, ringProbed_);
                 break;
             }
@@ -630,8 +723,8 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
         const int64_t gy = playerCellY + dj;
         const int slot = slotOf(gx, gy);
         const int64_t tag = tagOf(gx, gy);
-        // Do not make transient misses permanent. Keep distant misses cached:
-        // a full scan of the unloaded outer area would be expensive on movement.
+        // Refresh the nearest cells on movement. The timed pass handles
+        // farther misses independently so each step need not rescan the disc.
         const bool nearPlayer = ring <= 2;
         if (tags_[slot] == tag && (!nearPlayer || !std::isnan(cache_[slot]))) {
             // Already sampled: skip it for the cost of a comparison, and do not
@@ -641,19 +734,14 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
             // before the first new sample is even attempted.
             continue;
         }
-        ++spent;
-
-        const double xCm = (static_cast<double>(gx) + 0.5) * kTerrainCellCm;
-        const double yCm = (static_cast<double>(gy) + 0.5) * kTerrainCellCm;
-        const float height = sampleWorld(xCm, yCm);
-        ++samples_;
-        ++ringProbed_;
-        if (std::isnan(height)) {
-            ++misses_;
-            ++ringMissed_;
+        if (spent > 0 && (spent == beforeFill || spent % 8 == 0) &&
+            elapsedUs(sliceStart) >= 2000.0) {
+            --cursorCol_;  // Resume with the unqueried cell on the next tick.
+            break;
         }
-        cache_[slot] = height;
-        tags_[slot] = tag;
+        ++spent;
+        ++ringProbed_;
+        if (std::isnan(sampleCell(gx, gy))) ++ringMissed_;
     }
     const float sliceUs = static_cast<float>(elapsedUs(sliceStart));
     if (sliceUs > worstSliceUs_) {
@@ -666,9 +754,8 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
     // The floor is 8, not 64, because a *sample* is not one call: for a cell no
     // loaded landscape covers, sampleWorld tries every proxy in turn, so a point
     // outside the streamed region costs proxyCount calls rather than one. Measured
-    // at 13 proxies that is ~240 us per sample, and a floor of 64 turned into a
-    // 15-24 ms stall on every tick. The walk converges in a few seconds either
-    // way; the futility check above is what keeps the total work finite.
+    // at 13 proxies that is ~240 us per sample. The clock guard also handles
+    // a sudden switch from cheap hits to expensive misses.
     if (spent > 0) {
         if (sliceUs > 2000.0f && budget_ > 8) {
             budget_ = budget_ / 2;
@@ -684,7 +771,7 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
     // so a fill that is still in progress becomes visible without waiting for
     // the player to move.
     const bool stale = nowMs - lastPublishMs_ >= 1000;
-    pendingPublish_ = pendingPublish_ || spent > 0;
+    pendingPublish_ = pendingPublish_ || repaired || spent > beforeFill;
     if (moved || (stale && pendingPublish_) || recovered) {
         pendingPublish_ = false;
         publish(playerCellX, playerCellY);
@@ -695,13 +782,15 @@ void TerrainSampler::tick(void* world, const FVector& playerLocation, uint64_t n
 void TerrainSampler::publish(int64_t playerCellX, int64_t playerCellY) {
     writeIndex_ = 1 - writeIndex_;
     float* out = view_[writeIndex_];
+    haveHeights_ = false;
     for (int j = 0; j < kTerrainCells; ++j) {
         const int64_t gy = playerCellY + (j - kTerrainHalf);
         for (int i = 0; i < kTerrainCells; ++i) {
             const int64_t gx = playerCellX + (i - kTerrainHalf);
             const int slot = slotOf(gx, gy);
-            out[j * kTerrainCells + i] =
-                (tags_[slot] == tagOf(gx, gy)) ? cache_[slot] : std::nanf("");
+            const float h = tags_[slot] == tagOf(gx, gy) ? cache_[slot] : std::nanf("");
+            out[j * kTerrainCells + i] = h;
+            haveHeights_ = haveHeights_ || std::isfinite(h);
         }
     }
     // The view's cell (0, 0) is centred on the player's *cell*, not on the

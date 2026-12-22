@@ -245,9 +245,8 @@ public:
 
     // Samples more of the grid. Game thread only: it reads the live landscape.
     //
-    // `_` for the unused heading is deliberate - the grid is world aligned, so
-    // the player's facing is the renderer's problem, not ours.
-    void tick(void* world, const FVector& playerLocation, uint64_t nowMs);
+    // The radius selects which cached misses to revisit after streaming.
+    void tick(void* world, const FVector& playerLocation, uint64_t nowMs, int radiusMetres = 150);
 
     // The most recent published view. Safe from the render thread.
     TerrainSnapshot snapshot() const;
@@ -268,6 +267,8 @@ private:
     // Height at a world XY, in centimetres, or NaN when no landscape covers it.
     float sampleWorld(double xCm, double yCm);
     void publish(int64_t playerCellX, int64_t playerCellY);
+    float sampleCell(int64_t gx, int64_t gy);
+    bool nextHole(int64_t cx, int64_t cy, int64_t& gx, int64_t& gy);
 
     uintptr_t base_ = 0;
     bool ready_ = false;
@@ -338,10 +339,8 @@ private:
     int cursorCol_ = 0;
     int windowHalf_ = 0;
 
-    // Samples per tick. A slice is counted in calls rather than milliseconds
-    // because the query is a heightfield fetch with no I/O; the cost per call is
-    // measured and logged, and this number is what that log says to keep the
-    // slice under a couple of milliseconds.
+    // Adaptive query budget shared by the regular walk and visible repairs.
+    // A clock guard also limits how long we keep issuing queries in a slice.
     //
     // It starts small on purpose. The first tick after a level load also pays for
     // discovery, and every later call in that tick costs more than the steady
@@ -366,6 +365,20 @@ private:
     // the log can say why the grid stopped growing instead of looking stuck.
     bool fillExhausted_ = false;
     TerrainRetry retry_;
+
+    // A second cursor visits only missing cells in the visible disc. It moves
+    // with the player without losing progress at each 8 m cell boundary.
+    struct Repair {
+        int radius = 0;
+        int ring = 1;  // The centre has its own retry timer.
+        int column = 0;
+        int edgeProbe = 0;
+        int probes = 0;
+        int recovered = 0;
+        uint64_t dueMs = 0;
+    } repair_;
+    bool haveHeights_ = false;
+    void finishRepair(uint64_t nowMs, int radiusMetres);
 
     void* lastWorld_ = nullptr;
     uint64_t lastPublishMs_ = 0;
