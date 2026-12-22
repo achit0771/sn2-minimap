@@ -386,29 +386,14 @@ int MapAsset::sample(double xCm, double yCm, int mip) const {
     const MapMip& rung = mips_[static_cast<size_t>(mip)];
     if (rung.size <= 0) return -1;
 
-    // Row 0 of the grid is the top of the image, and the image's top is the
-    // world's largest Y - which is the *south* end, because north is -Y. This is
-    // the wiki raster's own layout, verified against the markers' own lat/long in
-    // tools/wikimap/markers.json (corr(pixelY, mercatorY) = -1.0000 over 8135
-    // points), so the sampler is not mirrored. Everything that *draws* the map has to match this
-    // row order, not the other way round; ui/mapprojection.h is where that sign
-    // lives, and it is the one that was wrong.
-    //
-    // The grid covers [minX, maxX) across and (minY, maxY] down; the bottom row's
-    // span reaches minY, so a point exactly on the south edge belongs to the last
-    // row rather than to nothing. The north-east corner is the half-open end, and
-    // a point exactly there is outside - which is the same convention the wiki
-    // raster itself uses, one pixel wide.
-    const double cellCm = kMapExtentCm / rung.size;
-    const double fx = (xCm - kMapMinX) / cellCm;
-    const double fy = (kMapMaxY - yCm) / cellCm;
+    // Sample the same UVs as the texture path, including after panning.
+    const double fx = mapU(xCm) * rung.size;
+    const double fy = mapV(yCm) * rung.size;
     if (fx < 0.0 || fy < 0.0) return -1;
 
     const int i = static_cast<int>(fx);
     if (i >= rung.size) return -1;
-    // The south edge (y == minY) is the one point that maps to row `size`; it
-    // belongs to the last row. Anything further south is genuinely off the map and
-    // the > comparison is what keeps the two apart.
+    // Keep the southern boundary itself in the last row.
     if (fy > static_cast<double>(rung.size)) return -1;
     const int j = std::min(static_cast<int>(fy), rung.size - 1);
     return rung.pixels[static_cast<size_t>(j) * static_cast<size_t>(rung.size) +

@@ -32,9 +32,7 @@ struct BasemapView {
     double cmPerPx;  // world cm per screen px
 };
 
-// Screen px -> world cm. East is +X and north is -Y (measured, see
-// ui/mapprojection.h); the fullscreen map is south-up, so the Y term is
-// subtracted.
+// Screen px -> world cm, using the same inverse as the click handler.
 inline void basemapScreenToWorld(const BasemapView& v, double px, double py, double* xCm,
                                  double* yCm) {
     // The anchor is the view's world centre, not the screen centre: getting this
@@ -44,6 +42,36 @@ inline void basemapScreenToWorld(const BasemapView& v, double px, double py, dou
     mapScreenToWorld(px, py, v.centreX, v.centreY, v.cmPerPx,
                      (static_cast<double>(v.x0) + v.x1) * 0.5,
                      (static_cast<double>(v.y0) + v.y1) * 0.5, xCm, yCm);
+}
+
+struct BasemapQuad {
+    float x0, y0, x1, y1;
+    float u0, v0, u1, v1;
+};
+
+// Clip to the panel first. Recover UVs at the clipped corners through the
+// same inverse used for clicks and for the fallback grid.
+inline bool basemapQuad(const BasemapView& v, BasemapQuad* q) {
+    const double cx = (static_cast<double>(v.x0) + v.x1) * 0.5;
+    const double cy = (static_cast<double>(v.y0) + v.y1) * 0.5;
+    mapWorldToScreen(kMapMinX, kMapMinY, v.centreX, v.centreY, 1.0 / v.cmPerPx, cx, cy,
+                     &q->x0, &q->y0);
+    mapWorldToScreen(kMapMaxX, kMapMaxY, v.centreX, v.centreY, 1.0 / v.cmPerPx, cx, cy,
+                     &q->x1, &q->y1);
+    q->x0 = std::max(v.x0, q->x0);
+    q->y0 = std::max(v.y0, q->y0);
+    q->x1 = std::min(v.x1, q->x1);
+    q->y1 = std::min(v.y1, q->y1);
+    if (q->x1 <= q->x0 || q->y1 <= q->y0) return false;
+
+    double x, y;
+    basemapScreenToWorld(v, q->x0, q->y0, &x, &y);
+    q->u0 = static_cast<float>(mapU(x));
+    q->v0 = static_cast<float>(mapV(y));
+    basemapScreenToWorld(v, q->x1, q->y1, &x, &y);
+    q->u1 = static_cast<float>(mapU(x));
+    q->v1 = static_cast<float>(mapV(y));
+    return true;
 }
 
 // Samples the panel into `grid` (row-major, cols x rows), one sample per block at

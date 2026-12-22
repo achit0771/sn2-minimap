@@ -1,17 +1,23 @@
-"""Refit the world->wiki-pixel transform from the shipped markers.json.
+"""Compare Wiki standard tile positions to the legacy pixel fields.
 
-The wiki map draws its markers at pixelX/pixelY inside a 5734x5734 image, from
-world coordinates x/y. If that mapping is a pure axis-aligned scale then the
-whole full-screen map is a two-line transform, and this script is the evidence
-for the constants in src/ui/wiki.h ��� not a guess from eyeballing tiles.
-
-Usage:
-    verify_wiki_fit.py <markers.json>
+The site prefers gameToWikiLatLng(x,y) and renders through createWikiCrs().
+pixelY counts from the opposite edge of the image. Never fit the display
+projection to that raw field. Run with an optional path to markers.json.
 """
 
-import io
 import json
 import sys
+from pathlib import Path
+
+
+def tile_position(x, y, bounds):
+    """Apply the site's -90 degree location transform and Leaflet axes."""
+    (south, west), (north, east) = bounds
+    cx = (west + east) / 2
+    cy = (south + north) / 2
+    lng = cx + (x - cy)
+    lat = cy - (y - cx)
+    return (lng - west) / (east - west), (north - lat) / (north - south)
 
 
 def fit(xs, ys):
@@ -28,39 +34,23 @@ def fit(xs, ys):
 
 
 def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else "markers.json"
-    with io.open(path, "r", encoding="utf-8") as f:
-        doc = json.load(f)
-
+    path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "wikimap" / "markers.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    meta = doc["map"]
+    width, height = meta["imageWidth"], meta["imageHeight"]
     markers = doc["markers"]
     print("markers: %d" % len(markers))
-    print("map meta: %s" % json.dumps({
-        k: doc["map"][k] for k in ("imageWidth", "imageHeight", "bounds", "tileMaxLevel")
-    }))
-
-    for axis, world_key, pixel_key in (("X", "x", "pixelX"), ("Y", "y", "pixelY")):
-        pts = [(m[world_key], m[pixel_key]) for m in markers
-               if world_key in m and pixel_key in m]
-        a, b, worst = fit([p[0] for p in pts], [p[1] for p in pts])
-        print("%s: pixel = %.9f * world %+.6f   (n=%d, max residual %.6f px)"
-              % (axis, a, b, len(pts), worst))
-
-    # The bounds in map.bounds describe world coordinates as [[south, west],
-    # [north, east]]; check they agree with the pixel extents under the fit.
-    (south, west), (north, east) = doc["map"]["bounds"]
-    a, b, _ = fit([m["x"] for m in markers], [m["pixelX"] for m in markers])
-    c, d, _ = fit([m["y"] for m in markers], [m["pixelY"] for m in markers])
-    print("fit corners: x %.1f..%.1f -> px %.1f..%.1f" % (west, east,
-                                                          a * west + b, a * east + b))
-    print("fit corners: y %.1f..%.1f -> py %.1f..%.1f" % (south, north,
-                                                          c * south + d, c * north + d))
-    print("image is %dx%d" % (doc["map"]["imageWidth"], doc["map"]["imageHeight"]))
-
-    # Depth coverage: the terrain colour ramp needs it, the map itself does not.
-    depths = [m["depth"] for m in markers if isinstance(m.get("depth"), (int, float))]
-    if depths:
-        print("depth: %d/%d labelled, %.1f..%.1f m"
-              % (len(depths), len(markers), min(depths), max(depths)))
+    errors = []
+    for m in markers:
+        u, v = tile_position(m["x"], m["y"], meta["bounds"])
+        errors.append(max(abs(u * width - m["pixelX"]), abs(v * height - (height - m["pixelY"]))))
+    print("standard map vs legacy X and inverted Y: max per-axis error %.6f px" % max(errors))
+    if max(errors) > 0.005001:
+        raise SystemExit("outside the two-decimal rounding interval")
+    for axis, key, pixel in (("X", "x", "pixelX"), ("Y", "y", "pixelY")):
+        a, b, worst = fit([m[key] for m in markers],
+                          [m[pixel] if key == "x" else height - m[pixel] for m in markers])
+        print("%s: display = %.9f * world %+.6f (max residual %.6f px)" % (axis, a, b, worst))
 
 
 if __name__ == "__main__":

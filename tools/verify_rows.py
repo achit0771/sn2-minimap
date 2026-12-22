@@ -107,10 +107,9 @@ def main(argv):
     for row in range(size):
         for col in range(size):
             x_cm = MINX + (col + 0.5) * cell_cm
-            # Row 0 is the top of the image, which is the largest Y: north is -Y,
-            # so the top of the image is the south end of the world.
-            y_stored = MAXY - (row + 0.5) * cell_cm
-            y_flipped = MINY + (row + 0.5) * cell_cm
+            # The standard Wiki raster starts at the northern edge.
+            y_stored = MINY + (row + 0.5) * cell_cm
+            y_flipped = MAXY - (row + 0.5) * cell_cm
             sx = cx + (x_cm - player_x_cm) * scale
             if not (PANEL[0] <= sx < PANEL[2]):
                 continue
@@ -131,7 +130,7 @@ def main(argv):
                 neither += 1
 
     print('texels whose centre lands on screen: %d' % total)
-    print('  row order as stored (row 0 = largest Y = south) %6d  %6.2f%%'
+    print('  row order as stored (row 0 = smallest Y = north) %6d  %6.2f%%'
           % (as_stored, 100.0 * as_stored / total))
     print('  row order reversed                               %6d  %6.2f%%'
           % (reversed_rows, 100.0 * reversed_rows / total))

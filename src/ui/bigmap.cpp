@@ -7,7 +7,7 @@
 //      enough for a label to mean something;
 //   3. the player, the frame and the status line.
 //
-// Everything is south-up (matching the wiki map as displayed). The disc rotates
+// The fullscreen map stays north-up like the Wiki standard map. The disc rotates
 // because it answers "what is around me"; a reference map does not rotate.
 //
 // The player's own marks (ui/usermarks.h) are drawn between the wiki dots and the
@@ -384,48 +384,12 @@ bool drawBasemapTextured(Painter& p, const Panel& panel, double centreX, double 
                          double metresPerPixel, std::uint64_t texture) {
     if (!texture) return false;
 
-    const double cmPerPx = metresPerPixel * 100.0;
-    const double screenCx = (panel.x0 + panel.x1) * 0.5;
-    const double screenCy = (panel.y0 + panel.y1) * 0.5;
-
-    // The map's footprint on screen, in the same space the panel uses.
-    float mx0 = 0.0f;
-    float my0 = 0.0f;
-    float mx1 = 0.0f;
-    float my1 = 0.0f;
-    mapWorldToScreen(kMapMinX, kMapMinY, centreX, centreY, 1.0 / cmPerPx, screenCx, screenCy, &mx0,
-                     &my0);
-    mapWorldToScreen(kMapMaxX, kMapMaxY, centreX, centreY, 1.0 / cmPerPx, screenCx, screenCy, &mx1,
-                     &my1);
-
-    // South-up: world Y grows downward on screen, so the screen-Y pair arrives
-    // reversed (minY is the bottom edge). Normalise before clipping.
-    const float myTop = std::min(my0, my1);
-    const float myBottom = std::max(my0, my1);
-    const float x0 = std::max(panel.x0, mx0);
-    const float y0 = std::max(panel.y0, myTop);
-    const float x1 = std::min(panel.x1, mx1);
-    const float y1 = std::min(panel.y1, myBottom);
-    if (x1 <= x0 || y1 <= y0) {
-        return true;  // the map is off screen entirely: nothing to draw, nothing to fix
+    const BasemapView view{panel.x0, panel.y0, panel.x1, panel.y1, centreX, centreY,
+                           metresPerPixel * 100.0};
+    BasemapQuad q{};
+    if (basemapQuad(view, &q)) {
+        p.image(texture, q.x0, q.y0, q.x1, q.y1, q.u0, q.v0, q.u1, q.v1);
     }
-
-    // Back to world centimetres for the UVs. Row 0 of the image is the map's
-    // largest Y (south), and the south-up view puts south at the top, so the
-    // v term comes out 0 at y0 and 1 at y1 without a swap.
-    double wx0 = 0.0;
-    double wy0 = 0.0;
-    double wx1 = 0.0;
-    double wy1 = 0.0;
-    mapScreenToWorld(x0, y0, centreX, centreY, cmPerPx, screenCx, screenCy, &wx0, &wy0);
-    mapScreenToWorld(x1, y1, centreX, centreY, cmPerPx, screenCx, screenCy, &wx1, &wy1);
-
-    const float u0 = static_cast<float>((wx0 - kMapMinX) / kMapExtentCm);
-    const float u1 = static_cast<float>((wx1 - kMapMinX) / kMapExtentCm);
-    const float v0 = static_cast<float>((kMapMaxY - wy0) / kMapExtentCm);
-    const float v1 = static_cast<float>((kMapMaxY - wy1) / kMapExtentCm);
-
-    p.image(texture, x0, y0, x1, y1, u0, v0, u1, v1);
     return true;
 }
 
@@ -554,16 +518,6 @@ void drawTrail(Painter& p, const Panel& panel, const PlayerState& player, const 
     }
 }
 
-// Wiki point Y, mirrored about the map's horizontal mid-line for display.
-//
-// The basemap was changed to south-up and the user reports the wiki points did
-// not follow it; flipping the draw-time Y here mirrors only the wiki overlay
-// without touching the baked world coordinates in assets/sn2map.bin. The
-// projection and every other layer keep using the real world Y.
-static double mirroredWikiY(double yCm) {
-    return kMapMinY + kMapMaxY - yCm;
-}
-
 void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centreY,
                     double metresPerPixel, const Config& cfg, const MapAsset& map) {
     if (!cfg.bigMapShowPoints) return;
@@ -594,8 +548,7 @@ void drawWikiPoints(Painter& p, const Panel& panel, double centreX, double centr
     for (const MapPoint& point : map.points()) {
         float sx = 0.0f;
         float sy = 0.0f;
-        worldToScreenImpl(point.xCm, mirroredWikiY(point.yCm), centreX, centreY, metresPerPixel,
-                          panel, &sx, &sy);
+        worldToScreenImpl(point.xCm, point.yCm, centreX, centreY, metresPerPixel, panel, &sx, &sy);
         // Inside the panel only: the panel is the map, and a dot outside it
         // would be drawn over the game.
         if (sx < panel.x0 || sx > panel.x1 || sy < panel.y0 || sy > panel.y1) {
@@ -693,21 +646,10 @@ void drawPlayer(Painter& p, const Panel& panel, const PlayerState& player, doubl
         p.circle(sx, sy, 6.0f * s, cfg.colPlayer, 2.0f * s);
         return;
     }
-    // Same arrow as the disc, in map orientation: the heading is a world angle and
-    // the map is south-up, so the arrow's world Y is negated for the screen.
-    //
-    // The arrow is built in world axes and then squashed through the same sign
-    // the projection uses, rather than written as screen offsets by hand. That is
-    // not stylistic: the hand-written version is what kept the arrow pointing
-    // south after the projection was fixed, because its "- sin" was the same
-    // assumption as the old "- (yCm - centreY)".
-    const double h = player.heading;
-    const float tipX = static_cast<float>(sx + std::cos(h) * 10.0 * s);
-    const float tipY = static_cast<float>(sy - std::sin(h) * 10.0 * s);
-    const float leftX = static_cast<float>(sx + std::cos(h + 2.5) * 7.0 * s);
-    const float leftY = static_cast<float>(sy - std::sin(h + 2.5) * 7.0 * s);
-    const float rightX = static_cast<float>(sx + std::cos(h - 2.5) * 7.0 * s);
-    const float rightY = static_cast<float>(sy - std::sin(h - 2.5) * 7.0 * s);
+    float tipX, tipY, leftX, leftY, rightX, rightY;
+    mapArrowPoint(sx, sy, player.heading, 10.0 * s, &tipX, &tipY);
+    mapArrowPoint(sx, sy, player.heading - 2.5, 7.0 * s, &leftX, &leftY);
+    mapArrowPoint(sx, sy, player.heading + 2.5, 7.0 * s, &rightX, &rightY);
     p.triangleFilled(tipX, tipY, leftX, leftY, rightX, rightY, cfg.colPlayer);
     p.circle(sx, sy, 2.0f * s, 0xFF000000u);
 }
@@ -1103,13 +1045,9 @@ void bigMapTick(const PointerState& pointer, const PlayerState& player) {
         // dropped frame then costs nothing, and the map cannot drift away from
         // the cursor.
         const double cmPerPx = g_state.metresPerPixel * 100.0;
-        g_state.centreX =
-            g_state.dragStartCentreX - (static_cast<double>(pointer.x) - g_state.dragStartX) * cmPerPx;
-        // Plus: screen Y grows as world Y shrinks now (south-up, see
-        // ui/mapprojection.h), so moving the cursor down pulls the view centre
-        // toward +Y to make the map follow the cursor.
-        g_state.centreY =
-            g_state.dragStartCentreY + (static_cast<double>(pointer.y) - g_state.dragStartY) * cmPerPx;
+        mapDragCentre(g_state.dragStartCentreX, g_state.dragStartCentreY, g_state.dragStartX,
+                      g_state.dragStartY, pointer.x, pointer.y, cmPerPx, &g_state.centreX,
+                      &g_state.centreY);
         if (std::fabs(pointer.x - g_state.dragStartX) > kClickSlopPx * uiScale ||
             std::fabs(pointer.y - g_state.dragStartY) > kClickSlopPx * uiScale) {
             // Only a drag that actually moved stops the follow. A click that

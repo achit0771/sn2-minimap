@@ -205,6 +205,10 @@ add_test(NAME configfile COMMAND ${SN2MM_PYTHON}
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_configfile_test.py $<TARGET_FILE:test_configfile>
 )
 
+# Check the Wiki standard map's coordinate convention against the full dump.
+add_test(NAME wiki_fit COMMAND ${SN2MM_PYTHON}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/verify_wiki_fit.py)
+
 # --- user mark test --------------------------------------------------------
 # The mark file is the only state this mod writes. Its failure modes are all
 # silent - a mark that drifts, a crash that eats the whole list, an index read

@@ -8,10 +8,8 @@
 // What is asserted is deliberately narrow. The layout (magic, version, block
 // sizes, the stored-versus-packed marker, the marker record's unaligned u16
 // length field) is pinned here because a mismatch produces a silently garbage
-// map, not a crash. The *orientation* of the grid is not assertable from the file
-// alone - it is pinned by tools/wikimap/_probe_affine.py, which fits the wiki
-// projection against 8135 markers, and by comparing the drawn map against the
-// wiki page on screen.
+// map, not a crash. test_basemap_asset.cpp checks the orientation against
+// the Wiki standard map and the actual pixels from this asset.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -148,8 +146,8 @@ int main(int argc, char** argv) {
     // player can stand outside the wiki map's square.
     checkTrue("west of the map", map.sample(sn2mm::kMapMinX - 1000.0, 400000.0, 4) == -1);
     checkTrue("east of the map", map.sample(sn2mm::kMapMaxX + 1000.0, 400000.0, 4) == -1);
-    checkTrue("south of the map", map.sample(-200000.0, sn2mm::kMapMinY - 1000.0, 4) == -1);
-    checkTrue("north of the map", map.sample(-200000.0, sn2mm::kMapMaxY + 1000.0, 4) == -1);
+    checkTrue("north of the map (min Y)", map.sample(-200000.0, sn2mm::kMapMinY - 1000.0, 4) == -1);
+    checkTrue("south of the map (max Y)", map.sample(-200000.0, sn2mm::kMapMaxY + 1000.0, 4) == -1);
 
     // Every corner must land inside the grid. Off by one cell here shows up as a
     // one-pixel seam of background at the map's edge, which is easy to miss.

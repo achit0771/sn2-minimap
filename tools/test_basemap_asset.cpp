@@ -17,6 +17,7 @@
 //     one a player uses most) is not the expensive case;
 //   * coarsening the block always reduces the count, which is what the retry loop
 //     in bigmap.cpp leans on.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -128,6 +129,57 @@ void checkCoverage(const char* what, const Merge& m) {
     }
 }
 
+// Tile offsets in cm from the standard Wiki's gameToWikiLatLng + CRS.
+// Check both sides of the map centre and the Tar Flats regression explicitly.
+void checkOrientation(const sn2mm::MapAsset& map) {
+    using namespace sn2mm;
+    struct Anchor {
+        const char* name;
+        double col, row;
+    };
+    for (const Anchor& a : {Anchor{"焦油平原残骸1", 122527, 95357}, Anchor{"一号营地", 62197, 143372},
+                            Anchor{"救生舱", 49654, 164941}, Anchor{"接待中心", 54250, 171241}}) {
+        const auto& points = map.points();
+        const auto it = std::find_if(points.begin(), points.end(),
+                                     [&](const MapPoint& pt) { return pt.name == a.name; });
+        checkTrue("Wiki anchor present", it != points.end());
+        if (it == points.end()) continue;
+        for (double scale : {25.0, 100.0, 300.0}) {
+            // Put the anchor off centre. Exercise both clipped and full map extents.
+            const BasemapView v{48, 48, 2512, 1552, it->xCm - 70 * scale, it->yCm + 30 * scale, scale};
+            BasemapQuad q{};
+            if (!basemapQuad(v, &q)) {
+                checkTrue("anchor must be visible", false);
+                continue;
+            }
+            const double u = q.u0 + (1350.0 - q.x0) / (q.x1 - q.x0) * (q.u1 - q.u0);
+            const double rowV = q.v0 + (770.0 - q.y0) / (q.y1 - q.y0) * (q.v1 - q.v0);
+            checkTrue("texture at marker agrees with Wiki", std::abs(u * 327680 - a.col) < 0.1 &&
+                                                           std::abs(rowV * 327680 - a.row) < 0.1);
+            double wx, wy;
+            basemapScreenToWorld(v, 1350, 770, &wx, &wy);
+            checkTrue("click at Wiki marker recovers game position", wx == it->xCm && wy == it->yCm);
+        }
+    }
+
+    // Read the real raster in its native row order at every supported mip.
+    for (int mip = 0; mip < map.mipCount(); ++mip) {
+        const int side = map.mipSize(mip);
+        const auto* pixels = map.mipPixels(mip);
+        bool ok = true;
+        for (const auto& pt : map.points()) {
+            const int col = static_cast<int>((pt.xCm + 386840.0) * side / 327680.0);
+            const int row = static_cast<int>((pt.yCm - 268460.0) * side / 327680.0);
+            if (col < 0 || row < 0 || col >= side || row >= side ||
+                map.sample(pt.xCm, pt.yCm, mip) != pixels[row * side + col]) {
+                ok = false;
+                break;
+            }
+        }
+        checkTrue("fallback matches the Wiki raster at every baked point", ok);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -149,6 +201,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::printf("asset ready: %d mips, %d palette entries\n", map.mipCount(), map.paletteCount());
+
+    checkOrientation(map);
 
     // Every zoom the wheel can reach, through the retry loop bigmap.cpp runs:
     // start at 8 px and coarsen by 1.5x until the merge fits.

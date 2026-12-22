@@ -2,8 +2,7 @@
 //
 // The disc answers "what is around me". This answers "where is it", and the two
 // want different things: the disc rotates with the player and shows one zoom stop
-// at a time, while a reference map has to stay fixed (south-up, matching the wiki
-// as displayed), pan around, and cover the whole world at once. Sharing one code path would compromise both.
+// at a time, while the fullscreen map stays north-up at every zoom.
 //
 // The basemap is assets/sn2map.bin (render/mapasset.h); the points drawn on top
 // come from the same file, so what is shown here is the wiki's own cartography

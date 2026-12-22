@@ -34,6 +34,12 @@ inline constexpr double kMapMaxX = -59160.0;
 inline constexpr double kMapMaxY = 596140.0;
 inline constexpr double kMapExtentCm = 327680.0;
 
+// The shipped raster keeps the Wiki tile orientation. The standard map
+// converts game coordinates through its CRS, so row zero is the north edge.
+// The legacy pixelY field in markers.json counts from the opposite edge.
+inline constexpr double mapU(double xCm) { return (xCm - kMapMinX) / kMapExtentCm; }
+inline constexpr double mapV(double yCm) { return (yCm - kMapMinY) / kMapExtentCm; }
+
 // Category order is the baker's (CATEGORY_ORDER in bake_map.py) and is encoded
 // as the byte in the file, so it cannot be reordered without rebaking.
 inline constexpr int kMapCategoryCount = 5;

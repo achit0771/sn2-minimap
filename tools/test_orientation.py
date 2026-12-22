@@ -1,12 +1,9 @@
-"""Numeric check that the fullscreen map's screen->world is south-up (wiki orientation).
+"""Check that the fullscreen map is north-up, using two clicks 120 px
+above and below the player. The upper mark must have the smaller world Y.
 
-Clicks 120 px ABOVE the panel centre. The map follows the player, so the centre
-is the player; the map is south-up (matches the wiki map as displayed), so 120 px
-above must be 120 m *south*, i.e. world Y plus 120. If the marker lands at Y - 120
-the projection is flipped, which is exactly the bug this is here to catch.
-
-Reads the marker file rather than the log, because the file holds the world
-coordinate that the click produced - the log only says a mark was added.
+Run only on a disposable slot 0 with the big map open in follow mode
+and the player stationary. Each click adds a temporary mark. Remove that
+mark before the next probe, since deleting a mark clears the selection.
 """
 import ctypes
 import json
@@ -15,17 +12,34 @@ import sys
 import time
 from ctypes import wintypes
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _keys import key_tap, key_hold, foreground  # noqa: E402
+from gamepaths import game_dir
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
-MOUSEEVENTF_MOVE = 0x0001
+user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+user32.GetForegroundWindow.restype = wintypes.HWND
 
-WIN = "D:/steam/steamapps/common/Subnautica2/Subnautica2/Binaries/Win64"
-MARKS = WIN + "/mods/sn2-minimap/markers_savegame_0.json"
-LOG = WIN + "/mods/sn2-minimap/sn2minimap.log"
+WIN = game_dir()
+MARKS = os.path.join(WIN, "mods", "sn2-minimap", "markers_savegame_0.json")
+LOG = os.path.join(WIN, "mods", "sn2-minimap", "sn2minimap.log")
+
+
+def require_game():
+    if not user32.GetForegroundWindow() or user32.GetForegroundWindow() != find_window():
+        raise SystemExit("Keep the game's map in the foreground for this test")
+
+
+def remove_probe(expected):
+    require_game()
+    if marks() != expected:
+        raise SystemExit("Marker list changed, stopping before deletion")
+    user32.keybd_event(0x2E, 0, 0, 0)
+    time.sleep(0.08)
+    user32.keybd_event(0x2E, 0, 2, 0)
+    time.sleep(0.5)
+    if marks() != expected[:-1]:
+        raise SystemExit("Probe removal failed; check the marker list")
 
 
 def find_window():
@@ -42,7 +56,7 @@ def find_window():
         return True
 
     user32.EnumWindows(cb, 0)
-    return found[0]
+    return found[0] if found else None
 
 
 def client_rect():
@@ -68,6 +82,7 @@ def glide_to(x, y):
 def click_at(x, y):
     glide_to(x, y)
     time.sleep(0.3)
+    require_game()
     user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
     time.sleep(0.1)
     user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
@@ -102,20 +117,20 @@ def player_from_log():
     return x, y
 
 
-def probe(x, y, expect_count, label):
+def probe(x, y, before, label):
     """Click, and return the world (x, y) in metres of the mark it created."""
     print("clicking %d,%d (%s probe)" % (x, y, label))
     click_at(x, y)
     now = marks()
-    if len(now) != expect_count + 1:
-        raise SystemExit("%s probe: expected %d marks, got %d"
-                         % (label, expect_count + 1, len(now)))
+    if len(now) != len(before) + 1 or now[:-1] != before:
+        raise SystemExit("%s probe: expected a single new mark in slot 0" % label)
     mark = now[-1]
+    remove_probe(now)
     return mark["x"] / 100.0, mark["y"] / 100.0
 
 
 def main():
-    print("foreground:", foreground())
+    require_game()
     before = marks()
     px, py = player_from_log()
     print("player: X %.1f  Y %.1f  (%d existing marks)" % (px, py, len(before)))
@@ -125,10 +140,9 @@ def main():
     cx = ox + cw // 2
     cy = oy + ch // 2
 
-    # Two probes, symmetric about the centre. The map is south-up: clicking above
-    # the centre must land SOUTH of the player (+Y), below must land NORTH (-Y).
-    up = probe(cx, cy - 120, len(before), "up")
-    down = probe(cx, cy + 120, len(before) + 1, "down")
+    # North is -Y. Probe both sides so a centre offset can't mask a reflection.
+    up = probe(cx, cy - 120, before, "up")
+    down = probe(cx, cy + 120, before, "down")
 
     dy_up = up[1] - py
     dy_down = down[1] - py
@@ -138,11 +152,11 @@ def main():
     print("down probe: dX %+.1f m  dY %+.1f m" % (dx_down, dy_down))
 
     ok = True
-    if not dy_up > 0.0:
-        print("FAIL the up probe did not land SOUTH of the player - map is not south-up")
+    if not dy_up < 0.0:
+        print("FAIL the up probe did not land NORTH of the player - map is not north-up")
         ok = False
-    if not dy_down < 0.0:
-        print("FAIL the down probe did not land NORTH of the player - map is not south-up")
+    if not dy_down > 0.0:
+        print("FAIL the down probe did not land SOUTH of the player - map is not north-up")
         ok = False
     if abs(dy_up + dy_down) > 0.15 * max(abs(dy_up), abs(dy_down), 1.0):
         print("FAIL the two probes are not symmetric: %+.1f vs %+.1f" % (dy_up, dy_down))
@@ -151,21 +165,10 @@ def main():
         print("FAIL a vertical click moved the mark east/west by %+.1f / %+.1f" % (dx_up, dx_down))
         ok = False
 
-    # Leave the save as it was found.
-    key_tap(0x2E)
-    time.sleep(0.5)
-    key_tap(0x2E)
-    time.sleep(0.5)
-    remaining = marks()
-    if len(remaining) != len(before):
-        print("note: %d probe mark(s) left behind, expected %d" % (len(remaining), len(before)))
-    else:
-        print("probe marks removed")
-
     if not ok:
         print("FAIL: the projection is wrong")
         return 1
-    print("PASS: screen up is south, south-up (scale %.2f m/px)" % (abs(dy_up) / 120.0))
+    print("PASS: screen up is north, north-up (scale %.2f m/px)" % (abs(dy_up) / 120.0))
     return 0
 
 

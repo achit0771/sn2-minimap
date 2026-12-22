@@ -363,66 +363,39 @@ int main() {
         }
     }
 
-    // The fullscreen map's projection. The map is south-up (matching the wiki
-    // map as displayed), and north is world -Y: walking north must move the dot
-    // *down*. These pin that sign so the drawing, markers and arrow all follow
-    // one convention and clicks round-trip.
+    // Real swim vectors (NOTES.md) and diagonal steps on a panned map.
+    // A reflection can pass a projection/inverse round trip on its own.
     {
-        constexpr double kCentre = 1000.0;  // cm
-        constexpr double kScreenC = 400.0;  // px
-        constexpr double kPxPerCm = 0.01;   // 100 cm (1 m) per px
-
-        float x = 0.0f;
-        float y = 0.0f;
-
-        // Walk 10 m north of the centre. North is -Y, so yCm drops; on a
-        // south-up map the dot must move down, i.e. screen Y must grow.
-        sn2mm::mapWorldToScreen(kCentre, kCentre - 1000.0, kCentre, kCentre, kPxPerCm, kScreenC,
-                                kScreenC, &x, &y);
-        checkNear("10 m north keeps X", x, kScreenC, 1e-6);
-        checkNear("10 m north moves the dot down", y, kScreenC + 10.0, 1e-9);
-
-        // 10 m south is the mirror image, and the two must straddle the centre.
-        sn2mm::mapWorldToScreen(kCentre, kCentre + 1000.0, kCentre, kCentre, kPxPerCm, kScreenC,
-                                kScreenC, &x, &y);
-        checkNear("10 m south moves the dot up", y, kScreenC - 10.0, 1e-9);
-
-        // East is +X and is not mirrored.
-        sn2mm::mapWorldToScreen(kCentre + 1000.0, kCentre, kCentre, kCentre, kPxPerCm, kScreenC,
-                                kScreenC, &x, &y);
-        checkNear("10 m east moves the dot right", x, kScreenC + 10.0, 1e-9);
-        checkNear("10 m east keeps Y", y, kScreenC, 1e-6);
-
-        // South-east must land up *and* right: the two signs are independent.
-        sn2mm::mapWorldToScreen(kCentre + 1000.0, kCentre + 1000.0, kCentre, kCentre, kPxPerCm,
-                                kScreenC, kScreenC, &x, &y);
-        checkNear("south-east is up-right (X)", x, kScreenC + 10.0, 1e-9);
-        checkNear("south-east is up-right (Y)", y, kScreenC - 10.0, 1e-9);
-
-        // Round trip. The click path uses the inverse.
-        double wx = 0.0;
-        double wy = 0.0;
-        sn2mm::mapWorldToScreen(-330000.0, 470000.0, kCentre, kCentre, kPxPerCm, kScreenC,
-                                kScreenC, &x, &y);
-        sn2mm::mapScreenToWorld(static_cast<double>(x), static_cast<double>(y), kCentre, kCentre,
-                                1.0 / kPxPerCm, kScreenC, kScreenC, &wx, &wy);
-        checkNear("round trip X", wx, -330000.0, 1e-3);
-        checkNear("round trip Y", wy, 470000.0, 1e-3);
-
-        // A click above the centre is a click *south* of it (south-up map).
-        sn2mm::mapScreenToWorld(kScreenC, kScreenC - 10.0, kCentre, kCentre, 1.0 / kPxPerCm,
-                                kScreenC, kScreenC, &wx, &wy);
-        checkNear("click above centre is south", wy, kCentre + 1000.0, 1e-9);
-
-        // Zoom must not flip anything: north stays down at both ends of the clamp.
-        for (double pxPerCm : {0.0005, 0.02}) {
-            sn2mm::mapWorldToScreen(kCentre, kCentre - 1000.0, kCentre, kCentre, pxPerCm,
-                                    kScreenC, kScreenC, &x, &y);
-            if (!(y > kScreenC)) {
-                std::printf("FAIL %-46s y %.3f not below centre at pxPerCm %.4f\n",
-                            "north stays down at any zoom", static_cast<double>(y), pxPerCm);
-                ++g_failures;
+        constexpr double cx = -337186.0, cy = 433401.0;
+        constexpr double sx = 863.5, sy = 617.5;
+        struct Step {
+            double compass, dx, dy;
+        };
+        for (double cmPerPx : {25.0, 100.0, 300.0}) {
+            for (const Step& step : {Step{0, -50, -10460}, Step{90, 5140, 60},
+                                     Step{180, 0, 1000}, Step{270, -1000, 0},
+                                     Step{45, 1000, -1000}, Step{135, 1000, 1000},
+                                     Step{225, -1000, 1000}, Step{315, -1000, -1000}}) {
+                float x, y, ax, ay;
+                sn2mm::mapWorldToScreen(cx + step.dx, cy + step.dy, cx, cy, 1.0 / cmPerPx,
+                                        sx, sy, &x, &y);
+                sn2mm::mapArrowPoint(sx, sy, headingForCompass(step.compass), 12.0, &ax, &ay);
+                checkNear("arrow follows compass", bearingOf(ax - sx, ay - sy), step.compass, 0.001);
+                const double delta = bearingOf(x - sx, y - sy) - step.compass;
+                checkNear("movement follows compass", std::remainder(delta, 360.0), 0.0, 0.7);
+                double wx, wy;
+                sn2mm::mapScreenToWorld(x, y, cx, cy, cmPerPx, sx, sy, &wx, &wy);
+                checkNear("click recovers X", wx, cx + step.dx, 0.02);
+                checkNear("click recovers Y", wy, cy + step.dy, 0.02);
             }
+            double wx, wy, panX, panY;
+            sn2mm::mapScreenToWorld(sx, sy - 120, cx, cy, cmPerPx, sx, sy, &wx, &wy);
+            checkNear("click above player is north", wy, cy - 120 * cmPerPx, 1e-6);
+            sn2mm::mapDragCentre(cx, cy, sx, sy - 120, sx + 84, sy + 33, cmPerPx, &panX, &panY);
+            float x, y;
+            sn2mm::mapWorldToScreen(wx, wy, panX, panY, 1.0 / cmPerPx, sx, sy, &x, &y);
+            checkNear("drag keeps cursor X", x, sx + 84, 1e-5);
+            checkNear("drag keeps cursor Y", y, sy + 33, 1e-5);
         }
     }
 

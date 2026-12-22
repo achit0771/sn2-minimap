@@ -1,15 +1,11 @@
 // mapprojection.h - world <-> fullscreen-map screen, in one place.
 //
-// The fullscreen map is south-up to match the wiki map as displayed (the wiki
-// raster itself is south-up: row 0 is the south edge). North is still world -Y
-// (measured: walking compass 0 for 104.6 m moved the player by dY = -104.60,
-// compass 90 moved it by dX = +51.4), and east is +X.
-//
-// Screen Y grows downward, and south is +Y. South-up puts south at the top, so
-// the screen Y term is *subtracted* from the centre: world Y larger (south)
-// yields smaller screen Y. The inverse subtracts too. Both directions live here
-// so a change cannot leave the drawing and the hit test disagreeing.
+// Compass 0 moved the player 104.6 m along -Y, compass 90 along +X.
+// The Wiki standard map's gameToWikiLatLng followed by its Leaflet CRS
+// also puts smaller Y at the top. Screen and world axes therefore agree.
 #pragma once
+
+#include <cmath>
 
 namespace sn2mm {
 
@@ -23,7 +19,7 @@ inline void mapWorldToScreen(double xCm, double yCm, double centreX, double cent
                              double pxPerCm, double screenCx, double screenCy, float* outX,
                              float* outY) {
     *outX = static_cast<float>(screenCx + (xCm - centreX) * pxPerCm);
-    *outY = static_cast<float>(screenCy - (yCm - centreY) * pxPerCm);
+    *outY = static_cast<float>(screenCy + (yCm - centreY) * pxPerCm);
 }
 
 // Screen px -> world cm. The exact inverse of the above; `cmPerPx` is
@@ -32,7 +28,21 @@ inline void mapScreenToWorld(double screenX, double screenY, double centreX, dou
                              double cmPerPx, double screenCx, double screenCy, double* outX,
                              double* outY) {
     *outX = centreX + (screenX - screenCx) * cmPerPx;
-    *outY = centreY - (screenY - screenCy) * cmPerPx;
+    *outY = centreY + (screenY - screenCy) * cmPerPx;
+}
+
+// Use the same projection for arrow vertices. The radius is in screen
+// pixels, independent of zoom. Heading is atan2(forward.Y, forward.X).
+inline void mapArrowPoint(float x, float y, double heading, double radius, float* outX,
+                          float* outY) {
+    mapWorldToScreen(std::cos(heading), std::sin(heading), 0.0, 0.0, radius, x, y, outX, outY);
+}
+
+// Keep the world point under the press at the current cursor position.
+inline void mapDragCentre(double startX, double startY, double pressX, double pressY,
+                          double cursorX, double cursorY, double cmPerPx, double* outX,
+                          double* outY) {
+    mapScreenToWorld(pressX, pressY, startX, startY, cmPerPx, cursorX, cursorY, outX, outY);
 }
 
 }  // namespace sn2mm
