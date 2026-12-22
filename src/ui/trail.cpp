@@ -16,16 +16,13 @@ const TrailPoint& TrailBuffer::at(int i) const {
     return points_[(head_ + index) % kMaxTrailPoints];
 }
 
-bool TrailBuffer::add(double xCm, double yCm, uint64_t nowMs, double sampleMetres) {
+bool TrailBuffer::add(double xCm, double yCm, uint64_t nowMs, double sampleCm) {
     if (count_ > 0) {
         const TrailPoint& last = at(count_ - 1);
         const double dx = xCm - last.xCm;
         const double dy = yCm - last.yCm;
-        // Squared comparison, so no sqrt on the hot path. A sampleMetres of zero
-        // or less accepts every frame, which is what a player asking for "no
-        // thinning" gets - the config clamps it to a positive minimum rather
-        // than relying on this.
-        if (sampleMetres > 0.0 && dx * dx + dy * dy < sampleMetres * sampleMetres) {
+        // Compare squared distances. A zero interval accepts every sample.
+        if (sampleCm > 0.0 && dx * dx + dy * dy < sampleCm * sampleCm) {
             return false;
         }
     }
@@ -42,7 +39,12 @@ bool TrailBuffer::add(double xCm, double yCm, uint64_t nowMs, double sampleMetre
     return true;
 }
 
-void TrailBuffer::prune(uint64_t nowMs, uint64_t windowMs) {
+bool TrailBuffer::prune(uint64_t nowMs, uint64_t windowMs) {
+    const int before = count_;
+    if (windowMs == 0) {
+        clear();
+        return before != 0;
+    }
     while (count_ > 0) {
         const TrailPoint& oldest = at(0);
         // nowMs < oldest.ms would be a clock that went backwards; treat it as
@@ -55,6 +57,7 @@ void TrailBuffer::prune(uint64_t nowMs, uint64_t windowMs) {
         }
         break;
     }
+    return count_ != before;
 }
 
 void TrailBuffer::clear() {
@@ -63,7 +66,14 @@ void TrailBuffer::clear() {
 }
 
 void TrailStore::tick(double xCm, double yCm, uint64_t nowMs, double windowMs,
-                      double sampleMetres) {
+                      double sampleCm) {
+    std::lock_guard lock(mutex_);
+    const auto window = static_cast<uint64_t>(windowMs > 0.0 ? windowMs : 0.0);
+    if (window == 0) {
+        if (clearLocked()) revision_.fetch_add(1, std::memory_order_release);
+        return;
+    }
+
     if (haveLast_) {
         // kTeleportMetres is metres and the positions are centimetres, so the
         // threshold has to be converted here. Comparing a metre constant against
@@ -73,52 +83,47 @@ void TrailStore::tick(double xCm, double yCm, uint64_t nowMs, double windowMs,
         const double dy = yCm - lastYCm_;
         const double limitCm = kTeleportMetres * 100.0;
         if (dx * dx + dy * dy > limitCm * limitCm) {
-            reset();
+            clearLocked();
         }
     }
     lastXCm_ = xCm;
     lastYCm_ = yCm;
     haveLast_ = true;
 
-    seq_.fetch_add(1, std::memory_order_acquire);  // odd: writing
-    if (buffer_.add(xCm, yCm, nowMs, sampleMetres)) {
-        ++adds_;
+    const bool added = buffer_.add(xCm, yCm, nowMs, sampleCm);
+    const bool pruned = buffer_.prune(nowMs, window);
+    if (added || pruned) {
+        revision_.fetch_add(1, std::memory_order_release);
     }
-    buffer_.prune(nowMs, static_cast<uint64_t>(windowMs > 0.0 ? windowMs : 0.0));
-    seq_.fetch_add(1, std::memory_order_release);  // even: settled
 }
 
-TrailSnapshot TrailStore::snapshot() const {
-    TrailSnapshot out;
-    // Four attempts is generous: the writer holds the odd value for a few
-    // hundred nanoseconds, and a missed attempt only means the trail is one
-    // frame older than it could have been.
-    for (int attempt = 0; attempt < 4; ++attempt) {
-        const uint64_t before = seq_.load(std::memory_order_acquire);
-        if ((before & 1u) != 0u) {
-            continue;
-        }
-        out.count = buffer_.count();
-        for (int i = 0; i < out.count; ++i) {
-            out.points[i] = buffer_.at(i);
-        }
-        out.sequence = adds_;
-        const uint64_t after = seq_.load(std::memory_order_acquire);
-        if (before == after) {
-            return out;
-        }
+bool TrailStore::updateSnapshot(TrailSnapshot& view) const {
+    if (revision_.load(std::memory_order_acquire) == view.revision_) {
+        return false;
     }
-    // Could not get a clean read. Return what we have rather than nothing: a
-    // slightly stale trail is still a usable line, and an empty one would blink
-    // the whole layer off on a busy frame.
-    return out;
+
+    std::lock_guard lock(mutex_);
+    view.count = buffer_.count();
+    for (int i = 0; i < view.count; ++i) {
+        const TrailPoint& point = buffer_.at(i);
+        view.points[i] = {point.xCm, point.yCm};
+    }
+    view.revision_ = revision_.load(std::memory_order_relaxed);
+    return true;
 }
 
-void TrailStore::reset() {
-    seq_.fetch_add(1, std::memory_order_acquire);
+bool TrailStore::clearLocked() {
+    const bool hadPoints = buffer_.count() != 0;
     buffer_.clear();
     haveLast_ = false;
-    seq_.fetch_add(1, std::memory_order_release);
+    return hadPoints;
+}
+
+void TrailStore::setWorld(const void* world) {
+    if (world_ == world) return;
+    world_ = world;
+    std::lock_guard lock(mutex_);
+    if (clearLocked()) revision_.fetch_add(1, std::memory_order_release);
 }
 
 }  // namespace sn2mm

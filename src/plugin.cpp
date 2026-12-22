@@ -163,6 +163,7 @@ void worldTickCallback(void* world, int tickType, float deltaSeconds, void* user
     }
 
     g_reader.refresh();
+    g_trail.setWorld(g_reader.world());
     const uint64_t n = g_tickCount.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n == 1) {
         SN2MM_INFO("world tick callback is live");
@@ -219,13 +220,10 @@ void worldTickCallback(void* world, int tickType, float deltaSeconds, void* user
         // position is the one the engine just wrote - but it needs no world
         // access at all: it only stores the point.
         //
-        // The config is read here rather than cached because a reload has to
-        // take effect on the next tick; the values are plain floats and the
-        // write is one assignment per field.
-        const Config& trailCfg = settings();
+        const TrailRecordingSettings trailCfg = trailRecordingSettings();
         g_trail.tick(player.location.X, player.location.Y, GetTickCount64(),
-                     static_cast<double>(trailCfg.trailMinutes) * 60000.0,
-                     static_cast<double>(trailCfg.trailSampleMetres) * 100.0);
+                     static_cast<double>(trailCfg.minutes) * 60000.0,
+                     static_cast<double>(trailCfg.sampleMetres) * 100.0);
     }
 }
 
@@ -345,15 +343,20 @@ void drawCallback(void* drawList, void* io, void* user) {
     // `valid` and the sequence under this thread, and the pointer inside is
     // only stable while the copy came from one consistent publication.
     const TerrainSnapshot terrain = g_terrain.snapshot();
-    // Copied for the same reason as the others: the game thread appends to the
-    // ring in place, so a pointer into it is a pointer into a buffer being
-    // written.
-    const TrailSnapshot trail = g_trail.snapshot();
+    // The render thread retains its own view. Refresh only when a visible map
+    // uses it; unchanged revisions leave the positions untouched.
+    const bool bigMapOpen = bigMapIsOpen();
+    const Config& cfg = settings();
+    static TrailSnapshot trail;
+    if (g_reader.player().valid && g_painter.ready() && cfg.showTrail &&
+        (bigMapOpen ? cfg.trailOnBigMap : cfg.visible && cfg.trailOnDisc)) {
+        g_trail.updateSnapshot(trail);
+    }
 
     // The big map covers the screen, so when it is up the disc is not drawn at
     // all: two maps at once is a screen with no world left on it, and the disc
     // underneath the panel would only be painting pixels nobody can see.
-    if (bigMapIsOpen()) {
+    if (bigMapOpen) {
         if (pointer != nullptr) {
             bigMapTick(*pointer, g_reader.player());
             // After bigMapTick, so a press that became a pan is already known to

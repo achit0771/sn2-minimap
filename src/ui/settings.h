@@ -5,8 +5,7 @@
 // settingsTick() and read by the drawing code, and both run on the same thread
 // (the ImGui::Render detour), so there is nothing to synchronise.
 //
-// The game thread never reads this, which is why a torn value cannot happen and
-// why there is no atomics noise around a handful of floats.
+// The game thread reads a separate snapshot of the trail recording settings.
 #pragma once
 
 #include "game/game.h"
@@ -19,6 +18,14 @@ namespace sn2mm {
 // The live configuration. Callers must not cache a reference across frames in a
 // way that assumes it is constant - it is not.
 Config& settings();
+
+struct TrailRecordingSettings {
+    float minutes;
+    float sampleMetres;
+};
+
+// The game thread receives both values from the same configuration update.
+TrailRecordingSettings trailRecordingSettings();
 
 // Loads sn2minimap.json over the built-in defaults, creating the file on first
 // run. Call once at startup, after the log is open (the file path and every

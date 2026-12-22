@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cmath>
 
 #include "ui/configfile.h"
@@ -14,6 +15,8 @@ namespace sn2mm {
 namespace {
 
 Config g_config;
+std::atomic<TrailRecordingSettings> g_trailRecording{
+    TrailRecordingSettings{g_config.trailMinutes, g_config.trailSampleMetres}};
 
 // True when a window of this process owns the foreground. Without this the
 // overlay would toggle whenever the player pressed M in Discord, which is both
@@ -77,12 +80,18 @@ void applyWheelZoom(float wheel) {
 
 Config& settings() { return g_config; }
 
+TrailRecordingSettings trailRecordingSettings() {
+    return g_trailRecording.load(std::memory_order_relaxed);
+}
+
 bool settingsInit() {
     // Snapshot the built-in defaults before they are overwritten by the file:
     // configFileInit() needs the defaults to fall back to and to write the
     // template from, and g_config is about to become the thing it writes into.
     const Config defaults;
     const bool ok = configFileInit(defaults, &g_config);
+    g_trailRecording.store({g_config.trailMinutes, g_config.trailSampleMetres},
+                           std::memory_order_relaxed);
     SN2MM_INFO("settings file: %ls", configFilePath());
     return ok;
 }
@@ -90,7 +99,12 @@ bool settingsInit() {
 void settingsTick(const PointerState& pointer) {
     // Reload first: a frame that both reloads and processes input should act on
     // the values the player just saved, not the ones from the previous file.
+    const TrailRecordingSettings before{g_config.trailMinutes, g_config.trailSampleMetres};
     configFileTick(&g_config);
+    if (before.minutes != g_config.trailMinutes || before.sampleMetres != g_config.trailSampleMetres) {
+        g_trailRecording.store({g_config.trailMinutes, g_config.trailSampleMetres},
+                               std::memory_order_relaxed);
+    }
 
     // A minimap that reacts to input typed into a background window is worse
     // than one that ignores input entirely, so the focus test comes first.

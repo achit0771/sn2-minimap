@@ -311,10 +311,6 @@ constexpr int kMaxLabels = 24;
 // second array of points anyway - with the added trap that a segment leaving and
 // re-entering the disc would be joined across the gap by a straight line that
 // never happened.
-//
-// The whole thing is skipped when nothing moved, which is the common case while
-// a player is reading the map: the snapshot is a copy of 2048 points and walking
-// it every frame to draw nothing would be the mod's most expensive no-op.
 void drawTrail(Painter& p, const Layout& l, const PlayerState& player, const TrailSnapshot& trail,
                const Config& cfg) {
     if (!cfg.showTrail || !cfg.trailOnDisc || trail.count < 2 || !player.valid) {
@@ -336,7 +332,7 @@ void drawTrail(Painter& p, const Layout& l, const PlayerState& player, const Tra
     ImVec2 previous;
     bool havePrevious = false;
     for (int i = 0; i < trail.count; ++i) {
-        const TrailPoint& pt = trail.points[i];
+        const TrailPosition& pt = trail.points[i];
         const double dxMetres = (pt.xCm - originX) / 100.0;
         const double dyMetres = (pt.yCm - originY) / 100.0;
         float ux = 0.0f;
@@ -364,7 +360,7 @@ void drawTrail(Painter& p, const Layout& l, const PlayerState& player, const Tra
     // The newest point gets a dot: the line says "this is where you came from",
     // and the dot says "this is the last place the trail saw you", which is
     // different information when the player has swum off the end of it.
-    const TrailPoint& last = trail.points[trail.count - 1];
+    const TrailPosition& last = trail.points[trail.count - 1];
     float lx = 0.0f;
     float ly = 0.0f;
     worldToDisc((last.xCm - originX) / 100.0, (last.yCm - originY) / 100.0, heading, pxPerMetre, &lx,

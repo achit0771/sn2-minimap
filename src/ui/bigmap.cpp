@@ -529,7 +529,7 @@ void drawTrail(Painter& p, const Panel& panel, const PlayerState& player, const 
     ImVec2 previous;
     bool havePrevious = false;
     for (int i = 0; i < trail.count; ++i) {
-        const TrailPoint& pt = trail.points[i];
+        const TrailPosition& pt = trail.points[i];
         float sx = 0.0f;
         float sy = 0.0f;
         worldToScreenImpl(pt.xCm, pt.yCm, centreX, centreY, metresPerPixel, panel, &sx, &sy);

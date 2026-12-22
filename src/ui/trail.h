@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 
 namespace sn2mm {
 
@@ -39,13 +40,13 @@ struct TrailPoint {
 // unit test, and the part a test can actually reach.
 class TrailBuffer {
 public:
-    // Appends a point unless the player has not moved `sampleMetres` since the
+    // Appends a point unless the player has not moved `sampleCm` since the
     // last one. Returns true when a point was appended.
     //
     // The first point is always taken: "no trail yet" and "standing still" have
     // to be distinguishable, or a player who loads a save and does not move sees
     // an empty map with no explanation.
-    bool add(double xCm, double yCm, uint64_t nowMs, double sampleMetres);
+    bool add(double xCm, double yCm, uint64_t nowMs, double sampleCm);
 
     // Drops every point older than `windowMs`. Called after add(), so the point
     // that just fell out of the window is the one removed first.
@@ -53,14 +54,11 @@ public:
     // A window of zero means "keep nothing", which is also what a disabled trail
     // asks for - and is deliberately not special-cased into "keep everything",
     // because that would make trailMinutes: 0 mean the opposite of what it says.
-    void prune(uint64_t nowMs, uint64_t windowMs);
+    bool prune(uint64_t nowMs, uint64_t windowMs);
 
     int count() const { return count_; }
 
-    // 0 is the oldest point. Clamped rather than asserted: the drawing code
-    // walks a snapshot that the game thread may have pruned since, and an
-    // out-of-range read that returns the nearest point is a frame drawn slightly
-    // short, while an assert would be a crash in the game.
+    // 0 is the oldest point. Out-of-range indices clamp to the nearest point.
     const TrailPoint& at(int i) const;
 
     void clear();
@@ -71,50 +69,49 @@ private:
     int count_ = 0;
 };
 
-// What the render thread gets to see: a private copy, taken once per frame.
-//
-// A copy rather than a pointer into the live ring because the game thread
-// overwrites the oldest slot the moment the ring wraps, and the render thread is
-// half way through that slot at 220 fps.
-struct TrailSnapshot {
-    TrailPoint points[kMaxTrailPoints];
-    int count = 0;
-    uint64_t sequence = 0;  // add ordinal, for "did anything change" checks
+struct TrailPosition {
+    double xCm;
+    double yCm;
 };
 
-// The thread-safe wrapper. add() from the game thread, snapshot() from the
-// render thread.
-//
-// The hand-off is a seqlock rather than the double buffer the marker scanner
-// uses. The marker scan publishes a whole array it has just built into a spare
-// slot, so a flip is free; this ring is appended to in place, and a double
-// buffer would mean copying all 48 KB on every tick. A seqlock pays one 48 KB
-// copy per *frame* instead, on the side that is reading anyway, and the writer
-// never blocks.
+// Render-owned copy of the positions. Timestamps stay in the recording ring.
+struct TrailSnapshot {
+    TrailPosition points[kMaxTrailPoints];
+    int count = 0;
+
+private:
+    friend class TrailStore;
+    uint64_t revision_ = 0;
+};
+
+// The mutex covers the ring mutation and the copy. The render thread can skip
+// both the lock and the copy when its view already has the latest revision.
 class TrailStore {
 public:
-    // Called from the world tick. `windowMs` and `sampleMetres` come from the
+    // Called from the world tick. `windowMs` and `sampleCm` come from the
     // config, so a config reload changes the trail on the next tick rather than
     // at the next restart.
-    void tick(double xCm, double yCm, uint64_t nowMs, double windowMs, double sampleMetres);
+    void tick(double xCm, double yCm, uint64_t nowMs, double windowMs, double sampleCm);
 
-    TrailSnapshot snapshot() const;
+    // Call before sampling even when there is no pawn yet. A different world
+    // starts a new trail even if its first position is close to the old one.
+    void setWorld(const void* world);
 
-    // Drops everything. Called when the world changes under us (a load, a
-    // teleport), because a line from the old save's last position to this one
-    // would be a straight 4 km stroke across the map that never happened.
-    void reset();
+    // Refresh a render-owned cache dedicated to this store. Returns true when
+    // the view was updated, including when a clear removes its last point.
+    bool updateSnapshot(TrailSnapshot& view) const;
 
     // A jump this large between two consecutive ticks is a load or a teleport,
     // not swimming. 500 m in one tick is far beyond any vehicle in the game.
     static constexpr double kTeleportMetres = 500.0;
 
 private:
+    bool clearLocked();
+
+    mutable std::mutex mutex_;
     TrailBuffer buffer_;
-    // Odd while the game thread is mutating. The reader copies, then re-reads:
-    // an unchanged even value proves nothing moved underneath the copy.
-    mutable std::atomic<uint64_t> seq_{0};
-    uint64_t adds_ = 0;  // add ordinal, published with the copy
+    std::atomic<uint64_t> revision_{0};
+    const void* world_ = nullptr;  // game thread only
     double lastXCm_ = 0.0;
     double lastYCm_ = 0.0;
     bool haveLast_ = false;
