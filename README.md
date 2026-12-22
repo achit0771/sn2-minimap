@@ -1,6 +1,6 @@
 # SN2 Minimap
 
-**[下载 v0.5.1 正式版](https://github.com/achit0771/sn2-minimap/releases/download/v0.5.1/sn2-minimap-0.5.1.zip)** · [更新说明](https://github.com/achit0771/sn2-minimap/releases/tag/v0.5.1) · [安装方法](#安装) · [验证记录](https://github.com/achit0771/sn2-minimap/blob/v0.5.1/VALIDATION.md)
+**[下载 v0.5.1 正式版](https://github.com/achit0771/sn2-minimap/releases/download/v0.5.1/sn2-minimap-0.5.1.zip)** · [更新说明](https://github.com/achit0771/sn2-minimap/releases/tag/v0.5.1) · [安装方法](#安装) · [验证记录](VALIDATION.md)
 
 Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度色带、玩家朝向、
 信标/载具/基地，以及三行坐标读数；按 `M` 打开全屏大地图（south-up 南向上、可平移缩放、
@@ -37,7 +37,9 @@ Subnautica 2 的地图模组：屏幕右上角一个圆盘，画出海底深度�
 `empty` 表示圆盘内尚无有效高度，`disabled` 表示配置关闭地形，`transparent`
 表示透明度为零。`filledBlocks` 记录有有效高度的格数及圆盘内总格数。
 若旧配置中有 `"showTerrain": false`，请改为 `true` 并保存以显示地形。
-静止恢复已通过模拟测试，受影响的联机客户端仍需实测。
+v0.5.1 已在 CL-142521 的单人存档验证小地图地形、首次开图、纹理复用、
+F3 和返回主菜单后重进同一存档。受影响的联机客户端仍需实测。
+遇到联机黑盘时，请留意 [联机诊断步骤](VALIDATION.md#联机黑盘诊断)中的日志字段。
 
 ## 版本
 
